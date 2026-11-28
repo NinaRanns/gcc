@@ -274,6 +274,90 @@ xlogue_layout::get_stub_rtx (enum xlogue_stub stub)
   return gen_rtx_SYMBOL_REF (Pmode, get_stub_name (stub, n_extra_regs));
 }
 
+namespace {
+
+class scalar_chain
+{
+ public:
+  scalar_chain (enum machine_mode, enum machine_mode);
+  virtual ~scalar_chain ();
+
+  static unsigned max_id;
+
+  /* Scalar mode.  */
+  enum machine_mode smode;
+  /* Vector mode.  */
+  enum machine_mode vmode;
+
+  /* ID of a chain.  */
+  unsigned int chain_id;
+  /* A queue of instructions to be included into a chain.  */
+  bitmap queue;
+  /* Instructions included into a chain.  */
+  bitmap insns;
+  /* All registers defined by a chain.  */
+  bitmap defs;
+  /* Registers used in both vector and scalar modes.  */
+  bitmap defs_conv;
+
+  /* Limit on chain discovery.  */
+  unsigned max_visits;
+
+  bitmap insns_conv;
+  hash_map<rtx, rtx> defs_map;
+  /* Cost of inserted conversion between ineteger and sse.  */
+  int cost_sse_integer;
+  sreal weighted_cost_sse_integer;
+  auto_vec<rtx_insn *> control_flow_insns;
+
+  bool build (bitmap candidates, unsigned insn_uid, bitmap disallowed);
+  virtual bool compute_convert_gain () = 0;
+  int convert ();
+
+ protected:
+  void add_to_queue (unsigned insn_uid);
+  void emit_conversion_insns (rtx_insn *insns, rtx_insn *pos);
+  rtx convert_compare (rtx op1, rtx op2, rtx_insn *insn);
+  void mark_dual_mode_def (df_ref def);
+  void convert_reg (rtx_insn *insn, rtx dst, rtx src);
+  void convert_insn_common (rtx_insn *insn);
+  void make_vector_copies (rtx_insn *, rtx);
+  void convert_registers ();
+  void convert_op (rtx *op, rtx_insn *insn);
+
+ private:
+  bool add_insn (bitmap candidates, unsigned insn_uid, bitmap disallowed);
+  bool analyze_register_chain (bitmap candidates, df_ref ref,
+			       bitmap disallowed);
+  virtual void convert_insn (rtx_insn *insn) = 0;
+};
+
+class general_scalar_chain : public scalar_chain
+{
+ public:
+  general_scalar_chain (enum machine_mode smode_, enum machine_mode vmode_)
+    : scalar_chain (smode_, vmode_) {}
+  bool compute_convert_gain () final override;
+
+ private:
+  void convert_insn (rtx_insn *insn) final override;
+  int vector_const_cost (rtx exp, basic_block bb);
+  rtx convert_rotate (enum rtx_code, rtx op0, rtx op1, rtx_insn *insn);
+};
+
+class timode_scalar_chain : public scalar_chain
+{
+ public:
+  timode_scalar_chain () : scalar_chain (TImode, V1TImode) {}
+  bool compute_convert_gain () final override;
+
+ private:
+  void fix_debug_reg_uses (rtx reg);
+  void convert_insn (rtx_insn *insn) final override;
+};
+
+} // anon namespace
+
 unsigned scalar_chain::max_id = 0;
 
 namespace {
@@ -430,6 +514,17 @@ scalar_chain::analyze_register_chain (bitmap candidates, df_ref ref,
 
       if (DF_REF_REG_DEF_P (chain->ref))
 	{
+	  /* An asm goto with outputs defines them on all outgoing edges,
+	     so a conversion copy can't be emitted after it.  */
+	  if (JUMP_P (DF_REF_INSN (chain->ref)))
+	    {
+	      if (dump_file)
+		fprintf (dump_file,
+			 "  r%d def in jump insn %d, aborting chain\n",
+			 DF_REF_REGNO (chain->ref), uid);
+	      return false;
+	    }
+
 	  if (dump_file)
 	    fprintf (dump_file, "  r%d def in insn %d isn't convertible\n",
 		     DF_REF_REGNO (chain->ref), uid);
@@ -914,7 +1009,7 @@ general_scalar_chain::compute_convert_gain ()
    instruction has EH region attached.  */
 
 void
-scalar_chain::emit_conversion_insns (rtx insns, rtx_insn *after)
+scalar_chain::emit_conversion_insns (rtx_insn *insns, rtx_insn *after)
 {
   if (!control_flow_insn_p (after))
     {
@@ -3149,15 +3244,14 @@ rest_of_insert_endbr_and_patchable_area (bool need_endbr,
 	 EB.  */
       if (!lookup_attribute ("nocf_check",
 			     TYPE_ATTRIBUTES (TREE_TYPE (cfun->decl)))
-	  && (!flag_manual_endbr
-	      || lookup_attribute ("cf_check",
-				   DECL_ATTRIBUTES (cfun->decl)))
-	  && (!cgraph_node::get (cfun->decl)->only_called_directly_p ()
-	      || ix86_cmodel == CM_LARGE
-	      || ix86_cmodel == CM_LARGE_PIC
-	      || flag_force_indirect_call
-	      || (TARGET_DLLIMPORT_DECL_ATTRIBUTES
-		  && DECL_DLLIMPORT_P (cfun->decl))))
+	  && (lookup_attribute ("cf_check", DECL_ATTRIBUTES (cfun->decl))
+	      || (!flag_manual_endbr
+		  && (!cgraph_node::get (cfun->decl)->only_called_directly_p ()
+		      || ix86_cmodel == CM_LARGE
+		      || ix86_cmodel == CM_LARGE_PIC
+		      || flag_force_indirect_call
+		      || (TARGET_DLLIMPORT_DECL_ATTRIBUTES
+			  && DECL_DLLIMPORT_P (cfun->decl))))))
 	{
 	  if (crtl->profile && flag_fentry)
 	    {
@@ -3211,12 +3305,12 @@ rest_of_insert_endbr_and_patchable_area (bool need_endbr,
       for (insn = BB_HEAD (bb); insn != NEXT_INSN (BB_END (bb));
 	   insn = NEXT_INSN (insn))
 	{
-	  if (CALL_P (insn))
+	  if (auto call_insn = dyn_cast<rtx_call_insn *> (insn))
 	    {
-	      need_endbr = find_reg_note (insn, REG_SETJMP, NULL) != NULL;
-	      if (!need_endbr && !SIBLING_CALL_P (insn))
+	      need_endbr = find_reg_note (call_insn, REG_SETJMP, NULL) != NULL;
+	      if (!need_endbr && !SIBLING_CALL_P (call_insn))
 		{
-		  rtx call = get_call_rtx_from (insn);
+		  rtx call = get_call_rtx_from (call_insn);
 		  rtx fnaddr = XEXP (call, 0);
 		  tree fndecl = NULL_TREE;
 
@@ -3244,7 +3338,8 @@ rest_of_insert_endbr_and_patchable_area (bool need_endbr,
 		 twice, setjmp-like functions.  */
 
 	      endbr = gen_nop_endbr ();
-	      emit_insn_after_setloc (endbr, insn, INSN_LOCATION (insn));
+	      emit_insn_after_setloc (endbr, call_insn,
+				      call_insn->location ());
 	      continue;
 	    }
 
@@ -3861,6 +3956,9 @@ replace_vector_const (machine_mode vector_mode, rtx vector_const,
 	{
 	  dest = gen_lowpart (scalar_mode, dest);
 	  SET_DEST (set) = dest;
+	  /* SET_SRC is now the constant itself, so any REG_EQUAL or
+	     REG_EQUIV note is redundant (PR target/128690).  */
+	  remove_reg_equal_equiv_notes (insn, true);
 	}
       /* Drop possible dead definitions.  */
       PATTERN (insn) = set;

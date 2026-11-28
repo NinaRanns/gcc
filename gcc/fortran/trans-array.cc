@@ -668,6 +668,29 @@ class_array_element_size (tree decl, bool unlimited)
 }
 
 
+/* Given a data reference EXPR, return the main underlying declaration
+   (variable, parameter, etc) if there is one, otherwise return NULL_TREE.
+   Having the declaration gives access to the additional metadata stored in
+   its lang-specific node.  */
+
+static tree
+get_main_decl (tree expr)
+{
+  tree decl = expr;
+  while (decl && !DECL_P (decl))
+    {
+      if (TREE_CODE (decl) == ADDR_EXPR
+	  || INDIRECT_REF_P (decl)
+	  || CONVERT_EXPR_P (decl))
+	decl = TREE_OPERAND (decl, 0);
+      else
+	decl = NULL_TREE;
+    }
+
+  return decl;
+}
+
+
 /* Return the span of an array.  */
 
 tree
@@ -677,7 +700,9 @@ gfc_get_array_span (tree desc, gfc_expr *expr)
   gfc_symbol *sym = (expr && expr->expr_type == EXPR_VARIABLE) ?
 		    expr->symtree->n.sym : NULL;
 
-  if (tree span = GFC_DECL_GET_SPAN (desc))
+  tree decl = get_main_decl (desc);
+
+  if (tree span = GFC_DECL_GET_SPAN (decl ? decl : desc))
     /* A span addressed dummy loaded its span on entry.  */
     tmp = span;
   else if (is_span_addressed_array (desc)
@@ -6647,7 +6672,7 @@ gfc_array_allocate (gfc_se * se, gfc_expr * expr, tree status, tree errmsg,
 
 	  gfc_start_block (&set_status_block);
 	  gfc_add_modify (&set_status_block, status,
-			  build_int_cst (status_type, LIBERROR_ALLOCATION));
+			  build_int_cst (status_type, LIBERROR_NO_MEMORY));
 	  error = gfc_finish_block (&set_status_block);
 	}
     }
@@ -6735,7 +6760,8 @@ gfc_array_allocate (gfc_se * se, gfc_expr * expr, tree status, tree errmsg,
     gfc_allocate_allocatable (&elseblock, pointer, size, token,
 			      status, errmsg, errlen, label_finish, expr,
 			      coref != NULL ? coref->u.ar.as->corank : 0,
-			      omp_cond, omp_alt_alloc, succ_add_expr);
+			      omp_cond, omp_alt_alloc, succ_add_expr,
+			      var_overflow);
   else if (non_ulimate_coarray_ptr_comp && token)
     /* The token is set only for GFC_FCOARRAY_LIB mode.  */
     gfc_allocate_using_caf_lib (&elseblock, pointer, size, token, status,
@@ -6745,7 +6771,9 @@ gfc_array_allocate (gfc_se * se, gfc_expr * expr, tree status, tree errmsg,
     gfc_allocate_using_malloc (&elseblock, pointer, size, status,
 			       omp_cond, omp_alt_alloc, succ_add_expr);
 
-  if (dimension)
+  /* When STATUS is present, we give precedence to "already allocated variable"
+     error over overflow error in gfc_allocate_allocatable.  */
+  if (dimension && !(allocatable && status))
     {
       cond = gfc_unlikely (fold_build2_loc (input_location, NE_EXPR,
 			   logical_type_node, var_overflow, integer_zero_node),
@@ -8223,7 +8251,9 @@ gfc_conv_expr_descriptor (gfc_se *se, gfc_expr *expr)
       substr = info->ref && info->ref->next
 	       && info->ref->next->type == REF_SUBSTRING;
 
+      /* A vector subscript always needs a temporary.  */
       subref_array_target = (is_subref_array (expr)
+			     && !gfc_has_vector_subscript (expr)
 			     && (se->direct_byref
 				 || se->force_no_tmp
 				 || expr->ts.type == BT_CHARACTER));
@@ -8473,9 +8503,15 @@ gfc_conv_expr_descriptor (gfc_se *se, gfc_expr *expr)
 
       lse.string_length = rse.string_length;
 
+      /* A parenthesized constructor is copied like the constructor.  */
+      gfc_expr *src = expr;
+      if (src->expr_type == EXPR_OP
+	  && src->value.op.op == INTRINSIC_PARENTHESES
+	  && src->value.op.op1->expr_type == EXPR_ARRAY)
+	src = src->value.op.op1;
       deep_copy = !se->data_not_needed
-		  && (expr->expr_type == EXPR_VARIABLE
-		      || expr->expr_type == EXPR_ARRAY);
+		  && (src->expr_type == EXPR_VARIABLE
+		      || src->expr_type == EXPR_ARRAY);
       tmp = gfc_trans_scalar_assign (&lse, &rse, expr->ts,
 				     deep_copy, false);
       gfc_add_expr_to_block (&block, tmp);
@@ -8484,6 +8520,36 @@ gfc_conv_expr_descriptor (gfc_se *se, gfc_expr *expr)
       gfc_trans_scalarizing_loops (&loop, &block);
 
       desc = loop.temp_ss->info->data.array.descriptor;
+
+      /* The _copy of a CLASS element is deep, so finalize the temporary
+	 through the vtable to free the components of the copies.  */
+      tree ctmp = expr->ts.type == BT_CLASS && expr->expr_type == EXPR_OP
+		  ? gfc_get_class_from_expr (desc) : NULL_TREE;
+      if (ctmp)
+	{
+	  tree final_fn, has_final, elsize;
+
+	  final_fn = gfc_evaluate_now (gfc_class_vtab_final_get (ctmp),
+				       &se->post);
+	  has_final = fold_build2_loc (input_location, NE_EXPR,
+				       logical_type_node, final_fn,
+				       fold_convert (TREE_TYPE (final_fn),
+						     null_pointer_node));
+	  elsize = gfc_resize_class_size_with_len (&se->post, ctmp,
+						   gfc_class_vtab_size_get (ctmp));
+	  /* The finalization wrapper takes the rank from the descriptor.  */
+	  gfc_conv_descriptor_rank_set (&se->post, desc, loop.dimen);
+	  tmp = build_call_expr_loc (input_location,
+				     build_fold_indirect_ref_loc (input_location,
+								  final_fn),
+				     3, gfc_build_addr_expr (NULL_TREE, desc),
+				     fold_convert (gfc_charlen_type_node,
+						   elsize),
+				     boolean_false_node);
+	  tmp = build3_v (COND_EXPR, has_final, tmp,
+			  build_empty_stmt (input_location));
+	  gfc_add_expr_to_block (&se->post, tmp);
+	}
     }
   else if (expr->expr_type == EXPR_FUNCTION && !transposed_dims (ss))
     {
@@ -9398,7 +9464,7 @@ gfc_conv_array_parameter (gfc_se *se, gfc_expr *expr, bool g77,
 	{
 	  gfc_conv_subref_array_arg (se, expr, g77,
 				     fsym ? fsym->attr.intent : INTENT_INOUT,
-				     false, fsym, proc_name, sym, true);
+				     fsym, proc_name, sym, true);
 	  return;
 	}
 
@@ -12171,6 +12237,9 @@ gfc_alloc_allocatable_for_assignment (gfc_loopinfo *loop,
       else
 	tmp = TYPE_SIZE_UNIT (gfc_typenode_for_spec (&CLASS_DATA (expr2)->ts));
     }
+  else if (expr2->ts.type == BT_CLASS)
+    /* A variable that is not polymorphic has the declared type of expr2.  */
+    tmp = TYPE_SIZE_UNIT (gfc_typenode_for_spec (&CLASS_DATA (expr2)->ts));
   else
     tmp = TYPE_SIZE_UNIT (gfc_typenode_for_spec (&expr2->ts));
   elemsize2 = fold_convert (gfc_array_index_type, tmp);

@@ -888,6 +888,7 @@ CXXCPP
 PICFLAG_FOR_TARGET
 GDCFLAGS
 GDC
+ADAC
 GNATMAKE
 GNATBIND
 ac_ct_CXX
@@ -1087,6 +1088,7 @@ CPPFLAGS
 CXX
 CXXFLAGS
 CCC
+ADAC
 CXXCPP
 CPP
 PKG_CONFIG
@@ -1969,6 +1971,7 @@ Some influential environment variables:
               you have headers in a nonstandard directory <include dir>
   CXX         C++ compiler command
   CXXFLAGS    C++ compiler flags
+  ADAC        Ada compiler command
   CXXCPP      C++ preprocessor
   CPP         C preprocessor
   PKG_CONFIG  path to pkg-config utility
@@ -5339,8 +5342,11 @@ else
   GNATMAKE="$ac_cv_prog_GNATMAKE"
 fi
 
-{ $as_echo "$as_me:${as_lineno-$LINENO}: checking whether compiler driver understands Ada and is recent enough" >&5
-$as_echo_n "checking whether compiler driver understands Ada and is recent enough... " >&6; }
+test x"$ADAC" != x || ADAC=$CC
+
+
+{ $as_echo "$as_me:${as_lineno-$LINENO}: checking whether $ADAC understands Ada and is recent enough" >&5
+$as_echo_n "checking whether $ADAC understands Ada and is recent enough... " >&6; }
 if ${acx_cv_cc_gcc_supports_ada+:} false; then :
   $as_echo_n "(cached) " >&6
 else
@@ -5360,7 +5366,7 @@ acx_cv_cc_gcc_supports_ada=no
 # Other compilers, like HP Tru64 UNIX cc, exit successfully when
 # given a .adb file, but produce no object file.  So we must check
 # if an object file was really produced to guard against this.
-errors=`(${CC} -I"$srcdir"/ada/libgnat -c conftest.adb) 2>&1 || echo failure`
+errors=`(${ADAC} -I"$srcdir"/ada/libgnat -c conftest.adb) 2>&1 || echo failure`
 if test x"$errors" = x && test -f conftest.$ac_objext; then
   acx_cv_cc_gcc_supports_ada=yes
 fi
@@ -7063,40 +7069,6 @@ else
   as_fn_error $? "error verifying int64_t uses long long" "$LINENO" 5
 fi
 rm -f core conftest.err conftest.$ac_objext conftest.$ac_ext
-fi
-
-{ $as_echo "$as_me:${as_lineno-$LINENO}: checking for std::swap in <utility>" >&5
-$as_echo_n "checking for std::swap in <utility>... " >&6; }
-if ${ac_cv_std_swap_in_utility+:} false; then :
-  $as_echo_n "(cached) " >&6
-else
-
-cat confdefs.h - <<_ACEOF >conftest.$ac_ext
-/* end confdefs.h.  */
-
-#include <utility>
-
-int
-main ()
-{
-int a, b; std::swap(a,b);
-  ;
-  return 0;
-}
-_ACEOF
-if ac_fn_cxx_try_compile "$LINENO"; then :
-  ac_cv_std_swap_in_utility=yes
-else
-  ac_cv_std_swap_in_utility=no
-fi
-rm -f core conftest.err conftest.$ac_objext conftest.$ac_ext
-fi
-{ $as_echo "$as_me:${as_lineno-$LINENO}: result: $ac_cv_std_swap_in_utility" >&5
-$as_echo "$ac_cv_std_swap_in_utility" >&6; }
-if test $ac_cv_std_swap_in_utility = yes; then
-
-$as_echo "#define HAVE_SWAP_IN_UTILITY 1" >>confdefs.h
-
 fi
 
 # ---------------------
@@ -10794,7 +10766,6 @@ $as_echo "#define HAVE_ZSTD_H 1" >>confdefs.h
 fi
 
 
-
 for ac_func in times kill getrlimit setrlimit atoq \
 	popen sysconf strsignal getrusage nl_langinfo \
 	gettimeofday mbstowcs wcswidth mmap posix_fallocate setlocale \
@@ -12280,16 +12251,22 @@ CXXFLAGS="$CXXFLAGS -I${srcdir} -I${srcdir}/../include $GMPINC"
 # The declaration checks include system.h, which includes gmp.h.  An
 # in-tree gmp is only configured, not built, when this script runs (see
 # configure-gcc in ../Makefile.def), so gmp.h must come from its
-# configure.  Stop here if gmp.h cannot be used.
+# configure.  Stop here if gmp.h cannot be used.  Like system.h, skip
+# the check when GENERATOR_FILE is defined, as it is in the nested
+# configure for the build machine, which must not use gmp.h.
 { $as_echo "$as_me:${as_lineno-$LINENO}: checking whether gmp.h can be used" >&5
 $as_echo_n "checking whether gmp.h can be used... " >&6; }
 cat confdefs.h - <<_ACEOF >conftest.$ac_ext
 /* end confdefs.h.  */
+#ifndef GENERATOR_FILE
 #include <gmp.h>
+#endif
 int
 main ()
 {
+#ifndef GENERATOR_FILE
 mpz_t x; mpz_init (x);
+#endif
   ;
   return 0;
 }
@@ -22088,7 +22065,7 @@ else
   lt_dlunknown=0; lt_dlno_uscore=1; lt_dlneed_uscore=2
   lt_status=$lt_dlunknown
   cat > conftest.$ac_ext <<_LT_EOF
-#line 22091 "configure"
+#line 22068 "configure"
 #include "confdefs.h"
 
 #if HAVE_DLFCN_H
@@ -22194,7 +22171,7 @@ else
   lt_dlunknown=0; lt_dlno_uscore=1; lt_dlneed_uscore=2
   lt_status=$lt_dlunknown
   cat > conftest.$ac_ext <<_LT_EOF
-#line 22197 "configure"
+#line 22174 "configure"
 #include "confdefs.h"
 
 #if HAVE_DLFCN_H

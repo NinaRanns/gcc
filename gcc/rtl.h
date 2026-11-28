@@ -347,6 +347,7 @@ struct GTY((desc("0"), tag("0"),
      1 in a CONCAT is VAL_EXPR_IS_CLOBBERED in var-tracking.cc.
      1 in a preserved VALUE is PRESERVED_VALUE_P in cselib.cc.
      1 in a clobber temporarily created for LRA.
+     1 in an ADDR_VEC or ADDR_DIFF_VEC for a shared jump table.
      Dumped as "/u" in RTL dumps.  */
   unsigned int unchanging : 1;
   /* 1 in a MEM or ASM_OPERANDS expression if the memory reference is volatile.
@@ -578,6 +579,13 @@ public:
   /* Mark this insn as not deleted.  */
 
   void set_undeleted () { volatil = false; }
+
+  /* Source location, or UNKNOWN_LOCATION.  */
+  location_t location () const;
+  void set_location (location_t);
+
+  /* True when location () is a real source location.  */
+  bool has_location () const;
 };
 
 /* Subclasses of rtx_insn.  */
@@ -1527,24 +1535,27 @@ inline rtx& PATTERN (rtx insn)
   return XEXP (insn, 3);
 }
 
-inline location_t INSN_LOCATION (const rtx_insn *insn)
+inline location_t
+rtx_insn::location () const
 {
-  return XLOC (insn, 4);
+  return XLOC (this, 4);
 }
 
-inline location_t& INSN_LOCATION (rtx_insn *insn)
+inline void
+rtx_insn::set_location (location_t loc)
 {
-  return XLOC (insn, 4);
+  XLOC (this, 4) = loc;
 }
 
-inline bool INSN_HAS_LOCATION (const rtx_insn *insn)
+inline bool
+rtx_insn::has_location () const
 {
-  return LOCATION_LOCUS (INSN_LOCATION (insn)) != UNKNOWN_LOCATION;
+  return LOCATION_LOCUS (location ()) != UNKNOWN_LOCATION;
 }
 
 /* LOCATION of an RTX if relevant.  */
 #define RTL_LOCATION(X) (INSN_P (X) ? \
-			 INSN_LOCATION (as_a <rtx_insn *> (X)) \
+			 (as_a <rtx_insn *> (X))->location () \
 			 : UNKNOWN_LOCATION)
 
 /* Code number of instruction, from when it was recognized.
@@ -1582,9 +1593,18 @@ jump_table_for_label (const rtx_code_label *label)
   (RTL_FLAG_CHECK6 ("RTX_FRAME_RELATED_P", (RTX), DEBUG_INSN, INSN,	\
 		    CALL_INSN, JUMP_INSN, BARRIER, SET)->frame_related)
 
-/* 1 if JUMP RTX is a crossing jump.  */
-#define CROSSING_JUMP_P(RTX) \
-  (RTL_FLAG_CHECK1 ("CROSSING_JUMP_P", (RTX), JUMP_INSN)->jump)
+/* If JUMP RTX is a crossing jump.  */
+inline bool
+CROSSING_JUMP_P (const rtx_insn *insn)
+{
+  return RTL_FLAG_CHECK1 ("CROSSING_JUMP_P", insn, JUMP_INSN)->jump;
+}
+
+inline void
+set_crossing_jump (rtx_insn *insn, bool set)
+{
+  RTL_FLAG_CHECK1 ("CROSSING_JUMP_P", insn, JUMP_INSN)->jump = set;
+}
 
 /* 1 if RTX is a call to a const function.  Built from ECF_CONST and
    TREE_READONLY.  */
@@ -1613,13 +1633,24 @@ jump_table_for_label (const rtx_code_label *label)
 #define INSN_ANNULLED_BRANCH_P(RTX)					\
   (RTL_FLAG_CHECK1 ("INSN_ANNULLED_BRANCH_P", (RTX), JUMP_INSN)->unchanging)
 
-/* 1 if RTX is an insn in a delay slot and is from the target of the branch.
+/* If RTX is an insn in a delay slot and is from the target of the branch.
    If the branch insn has INSN_ANNULLED_BRANCH_P set, this insn should only be
    executed if the branch is taken.  For annulled branches with this bit
    clear, the insn should be executed only if the branch is not taken.  */
-#define INSN_FROM_TARGET_P(RTX)						\
-  (RTL_FLAG_CHECK3 ("INSN_FROM_TARGET_P", (RTX), INSN, JUMP_INSN, \
-		    CALL_INSN)->in_struct)
+
+inline bool
+INSN_FROM_TARGET_P (const rtx_insn *insn)
+{
+  return RTL_FLAG_CHECK3 ("INSN_FROM_TARGET_P", insn, INSN, JUMP_INSN,
+		    CALL_INSN)->in_struct;
+}
+
+inline void
+set_insn_from_target (rtx_insn *insn, bool set)
+{
+  RTL_FLAG_CHECK3 ("INSN_FROM_TARGET_P", insn, INSN, JUMP_INSN,
+		    CALL_INSN)->in_struct = set;
+}
 
 /* In an ADDR_DIFF_VEC, the flags for RTX for use by branch shortening.
    See the comments for ADDR_DIFF_VEC in rtl.def.  */
@@ -1708,10 +1739,6 @@ extern const char * const reg_note_name[];
    Other kinds of NOTEs are identified by negative numbers here.  */
 #define NOTE_KIND(INSN) XCINT (INSN, 4, NOTE)
 
-/* Nonzero if INSN is a note marking the beginning of a basic block.  */
-#define NOTE_INSN_BASIC_BLOCK_P(INSN) \
-  (NOTE_P (INSN) && NOTE_KIND (INSN) == NOTE_INSN_BASIC_BLOCK)
-
 /* Nonzero if INSN is a debug nonbind marker note,
    for which NOTE_MARKER_LOCATION can be used.  */
 #define NOTE_MARKER_P(INSN)				\
@@ -1740,10 +1767,12 @@ extern const char * const reg_note_name[];
 
 /* Evaluate to TRUE if INSN is a debug insn that denotes a variable
    location/value tracking annotation.  */
-#define DEBUG_BIND_INSN_P(INSN)			\
-  (DEBUG_INSN_P (INSN)				\
-   && (GET_CODE (PATTERN (INSN))		\
-       == VAR_LOCATION))
+inline bool
+DEBUG_BIND_INSN_P (const rtx_insn *insn)
+{
+  return DEBUG_INSN_P (insn) && GET_CODE (PATTERN (insn)) == VAR_LOCATION;
+}
+
 /* Evaluate to TRUE if INSN is a debug insn that denotes a program
    source location marker.  */
 #define DEBUG_MARKER_INSN_P(INSN)		\
@@ -1794,8 +1823,17 @@ extern const char * const reg_note_name[];
 
 /* 1 if RTX is emitted after a call, but it should take effect before
    the call returns.  */
-#define NOTE_DURING_CALL_P(RTX)				\
-  (RTL_FLAG_CHECK1 ("NOTE_VAR_LOCATION_DURING_CALL_P", (RTX), NOTE)->call)
+inline bool
+NOTE_DURING_CALL_P (const rtx_insn *note)
+{
+  return RTL_FLAG_CHECK1 ("NOTE_VAR_LOCATION_DURING_CALL_P", note, NOTE)->call;
+}
+
+inline void
+set_note_during_call_p (rtx_insn *note, bool set)
+{
+  RTL_FLAG_CHECK1 ("NOTE_VAR_LOCATION_DURING_CALL_P", note, NOTE)->call = set;
+}
 
 /* DEBUG_EXPR_DECL corresponding to a DEBUG_EXPR RTX.  */
 #define DEBUG_EXPR_TREE_DECL(RTX) XCTREE (RTX, 0, DEBUG_EXPR)
@@ -1823,6 +1861,14 @@ enum insn_note
 
   NOTE_INSN_MAX
 };
+
+/* Nonzero if INSN is a note marking the beginning of a basic block.  */
+
+inline bool
+NOTE_INSN_BASIC_BLOCK_P (const rtx_insn *insn)
+{
+  return NOTE_P (insn) && NOTE_KIND (insn) == NOTE_INSN_BASIC_BLOCK;
+}
 
 /* Names for NOTE insn's other than line numbers.  */
 
@@ -2749,6 +2795,14 @@ do {								        \
 #define LABEL_PRESERVE_P(RTX)						\
   (RTL_FLAG_CHECK2 ("LABEL_PRESERVE_P", (RTX), CODE_LABEL, NOTE)->in_struct)
 
+/* 1 if RTX is the pattern of a jump table that has been shared by two jump
+   instructions.  The flag is sticky even if one is later removed.  The table
+   entries must not be edited in place: redirecting one dispatch would
+   silently redirect all the others.  */
+#define JUMP_TABLE_SHARED_P(RTX)					\
+  (RTL_FLAG_CHECK2 ("JUMP_TABLE_SHARED_P", (RTX), ADDR_VEC,		\
+		    ADDR_DIFF_VEC)->unchanging)
+
 /* During sched, 1 if RTX is an insn that must be scheduled together
    with the preceding insn.  */
 #define SCHED_GROUP_P(RTX)						\
@@ -3450,7 +3504,9 @@ extern rtx_insn *emit_clobber (rtx);
 extern rtx_insn *gen_use (rtx);
 extern rtx_insn *emit_use (rtx);
 extern rtx_insn *make_insn_raw (rtx);
-extern void add_function_usage_to (rtx, rtx);
+extern rtx_insn *make_jump_insn_raw (rtx);
+extern rtx_insn *make_call_insn_raw (rtx);
+extern void add_function_usage_to (rtx_insn *, rtx);
 extern rtx_call_insn *last_call_insn (void);
 extern rtx_insn *previous_insn (rtx_insn *);
 extern rtx_insn *next_insn (rtx_insn *);
@@ -3753,14 +3809,14 @@ extern void note_stores (const rtx_insn *,
 extern void note_uses (rtx *, void (*) (rtx *, void *), void *);
 extern bool dead_or_set_p (const rtx_insn *, const_rtx);
 extern bool dead_or_set_regno_p (const rtx_insn *, unsigned int);
-extern rtx find_reg_note (const_rtx, enum reg_note, const_rtx);
-extern rtx find_regno_note (const_rtx, enum reg_note, unsigned int);
-extern rtx find_reg_equal_equiv_note (const_rtx);
+extern rtx find_reg_note (const rtx_insn *, enum reg_note, const_rtx);
+extern rtx find_regno_note (const rtx_insn *, enum reg_note, unsigned int);
+extern rtx find_reg_equal_equiv_note (const rtx_insn *);
 extern rtx find_constant_src (const rtx_insn *);
-extern bool find_reg_fusage (const_rtx, enum rtx_code, const_rtx);
-extern bool find_regno_fusage (const_rtx, enum rtx_code, unsigned int);
+extern bool find_reg_fusage (const rtx_insn *, enum rtx_code, const_rtx);
+extern bool find_regno_fusage (const rtx_insn *, enum rtx_code, unsigned int);
 extern rtx alloc_reg_note (enum reg_note, rtx, rtx);
-extern void add_reg_note (rtx, enum reg_note, rtx);
+extern void add_reg_note (rtx_insn *, enum reg_note, rtx);
 extern void add_int_reg_note (rtx_insn *, enum reg_note, int);
 extern void add_args_size_note (rtx_insn *, poly_int64);
 extern void add_shallow_copy_of_reg_note (rtx_insn *, rtx);
@@ -3774,18 +3830,21 @@ extern bool volatile_insn_p (const_rtx);
 extern bool may_trap_p_1 (const_rtx, unsigned);
 extern bool may_trap_p (const_rtx);
 extern bool may_trap_or_fault_p (const_rtx);
-extern bool can_throw_internal (const_rtx);
-extern bool can_throw_external (const_rtx);
-extern bool insn_could_throw_p (const_rtx);
-extern bool insn_nothrow_p (const_rtx);
+extern bool can_throw_internal (const rtx_insn *);
+extern bool can_throw_external (const rtx_insn *);
+extern bool insn_could_throw_p (const rtx_insn *);
+extern bool insn_nothrow_p (const rtx_insn *);
 extern bool can_nonlocal_goto (const rtx_insn *);
-extern void copy_reg_eh_region_note_forward (rtx, rtx_insn *, rtx);
-extern void copy_reg_eh_region_note_backward (rtx, rtx_insn *, rtx);
+extern void copy_reg_eh_region_note_forward (rtx, rtx_insn *, rtx_insn *);
+extern void copy_reg_eh_region_note_backward (rtx, rtx_insn *, rtx_insn *);
 extern rtx replace_rtx (rtx, rtx, rtx, bool = false);
 extern void replace_label (rtx *, rtx_insn *, rtx_insn *, bool);
 extern void replace_label_in_insn (rtx_insn *, rtx_insn *, rtx_insn *, bool);
 extern bool rtx_referenced_p (const_rtx, const_rtx);
 extern bool tablejump_p (const rtx_insn *, rtx_insn **, rtx_jump_table_data **);
+extern bool shared_tablejump_p (const rtx_insn *, rtx_insn **,
+				rtx_jump_table_data **);
+extern void verify_jump_tables (void);
 extern rtx tablejump_casesi_pattern (const rtx_insn *insn);
 extern bool computed_jump_p (const rtx_insn *);
 extern bool tls_referenced_p (const_rtx);
@@ -3814,7 +3873,7 @@ extern bool auto_inc_p (const_rtx);
 extern bool in_insn_list_p (const rtx_insn_list *, const rtx_insn *);
 extern void remove_node_from_insn_list (const rtx_insn *, rtx_insn_list **);
 extern bool loc_mentioned_in_p (rtx *, const_rtx);
-extern rtx_insn *find_first_parameter_load (rtx_insn *, rtx_insn *);
+extern rtx_insn *find_first_parameter_load (rtx_call_insn *, rtx_insn *);
 extern bool keep_with_call_p (const rtx_insn *);
 extern bool label_is_jump_target_p (const rtx_insn *, const rtx_insn *);
 extern int pattern_cost (rtx, bool);
@@ -4271,9 +4330,8 @@ extern bool lra_in_progress;
 #define can_create_pseudo_p() (!reload_in_progress && !reload_completed)
 
 #ifdef STACK_REGS
-/* Nonzero after end of regstack pass.
-   Set to 1 or 0 by reg-stack.cc.  */
-extern int regstack_completed;
+/* True after end of regstack pass.  */
+extern bool regstack_completed;
 #endif
 
 /* If this is nonzero, we do not bother generating VOLATILE
@@ -4319,7 +4377,7 @@ extern bool invert_jump (rtx_jump_insn *, rtx, int);
 extern bool rtx_renumbered_equal_p (const_rtx, const_rtx);
 extern int true_regnum (const_rtx);
 extern unsigned int reg_or_subregno (const_rtx);
-extern bool redirect_jump_1 (rtx_insn *, rtx);
+extern bool redirect_jump_1 (rtx_jump_insn *, rtx);
 extern void redirect_jump_2 (rtx_jump_insn *, rtx, rtx, int, int);
 extern bool redirect_jump (rtx_jump_insn *, rtx, int);
 extern void rebuild_jump_labels (rtx_insn *);
@@ -4401,7 +4459,7 @@ extern void print_inline_rtx (FILE *, const_rtx, int);
 /* In stmt.cc */
 extern void expand_null_return (void);
 extern void expand_naked_return (void);
-extern void emit_jump (rtx);
+extern void emit_jump (rtx_code_label *);
 
 /* Memory operation built-ins differ by return value.  Mapping
    of the enum values is following:
@@ -4634,7 +4692,7 @@ extern void init_alias_target (void);
 extern void init_alias_analysis (void);
 extern void end_alias_analysis (void);
 extern void vt_equate_reg_base_value (const_rtx, const_rtx);
-extern bool memory_modified_in_insn_p (const_rtx, const_rtx);
+extern bool memory_modified_in_insn_p (const_rtx, const rtx_insn *);
 extern bool may_be_sp_based_p (rtx);
 extern rtx gen_hard_reg_clobber (machine_mode, unsigned int);
 extern rtx get_reg_known_value (unsigned int);
@@ -4696,7 +4754,8 @@ extern location_t curr_insn_location (void);
 extern void set_insn_locations (rtx_insn *, location_t);
 
 /* rtl-error.cc */
-extern void _fatal_insn_not_found (const_rtx, const char *, int, const char *)
+extern void _fatal_insn_not_found (const rtx_insn *, const char *, int,
+				   const char *)
      ATTRIBUTE_NORETURN ATTRIBUTE_COLD;
 extern void _fatal_insn (const char *, const_rtx, const char *, int, const char *)
      ATTRIBUTE_NORETURN ATTRIBUTE_COLD;

@@ -310,10 +310,24 @@ struct vect_load_store_data : vect_data {
   auto_vec<int> elsvals;
   /* True if the load requires a load permutation.  */
   bool slp_perm;    // SLP_TREE_LOAD_PERMUTATION
+  auto_vec<std::pair<tree, unsigned>> perms;
   unsigned n_perms; // SLP_TREE_LOAD_PERMUTATION
   unsigned n_loads; // SLP_TREE_LOAD_PERMUTATION
   /* Whether the load permutation is consecutive and simple.  */
   bool subchain_p; // VMAT_STRIDED_SLP and VMAT_GATHER_SCATTER
+  /* Whether the gather offset is the same for all lanes of each vector,
+     so a scalar load plus broadcast can replace the gather.  */
+  bool gs_offset_uniform_p; // VMAT_GATHER_SCATTER_EMULATED
+};
+
+/* Analysis data from vectorizable_slp_permutation.  */
+struct vect_permute_data : vect_data {
+  auto_vec<std::pair<tree, unsigned>> perms;
+};
+
+/* Analysis data from vectorizable_call.  */
+struct vect_call_data : vect_data {
+  auto_vec<std::pair<tree, unsigned>> perms;
 };
 
 struct match_elt_t {
@@ -327,6 +341,8 @@ inline bool operator!= (const match_elt_t &m, const match_elt_t &m2) { return m.
 inline bool operator== (const match_elt_t &m, const match_elt_t &m2) { return m.v == m2.v; }
 inline bool operator== (const match_elt_t &m, int v) { return m.v == v; }
 inline bool operator!= (const match_elt_t &m, int v) { return m.v != v; }
+inline bool operator< (const match_elt_t &m, int v) { return m.v < v; }
+inline bool operator> (const match_elt_t &m, int v) { return m.v > v; }
 
 /* A computation tree of an SLP instance.  Each node corresponds to a group of
    stmts to be packed in a SIMD stmt.  */
@@ -2644,9 +2660,11 @@ extern bool vect_check_gather_scatter (stmt_vec_info, tree,
 				       vec<int> * = nullptr);
 extern void vect_describe_gather_scatter_call (stmt_vec_info,
 					       gather_scatter_info *);
+extern bool vect_check_gather_load_offset_uniform (class loop *,
+						   HOST_WIDE_INT, tree);
 extern opt_result vect_find_stmt_data_reference (loop_p, gimple *,
 						 vec<data_reference_p> *,
-						 vec<int> *, int);
+						 vec<int> *, int, bool = false);
 extern opt_result vect_analyze_data_refs (vec_info *, bool *);
 extern void vect_record_base_alignments (vec_info *);
 extern tree vect_create_data_ref_ptr (vec_info *,
@@ -2656,7 +2674,7 @@ extern tree vect_create_data_ref_ptr (vec_info *,
 				      tree = NULL_TREE);
 extern tree bump_vector_ptr (vec_info *, tree, gimple_stmt_iterator *,
 			     stmt_vec_info, tree);
-extern void vect_copy_ref_info (tree, tree);
+extern void vect_copy_ref_info (tree, stmt_vec_info);
 extern tree vect_create_destination_var (tree, tree);
 extern bool vect_grouped_store_supported (tree, unsigned HOST_WIDE_INT);
 extern internal_fn vect_store_lanes_supported (tree, unsigned HOST_WIDE_INT, bool);
@@ -2768,7 +2786,7 @@ extern void vect_slp_fini (void);
 extern void vect_free_slp_instance (slp_instance);
 extern bool vect_transform_slp_perm_load (vec_info *, slp_tree, const vec<tree> &,
 					  gimple_stmt_iterator *, poly_uint64,
-					  bool, unsigned *,
+					  bool, vect_load_store_data *, unsigned *,
 					  unsigned * = nullptr, bool = false);
 extern bool vectorizable_slp_permutation (vec_info *, gimple_stmt_iterator *,
 					  slp_tree, stmt_vector_for_cost *);

@@ -806,7 +806,7 @@ static void
 ix86_avx256_split_vector_move_misalign (rtx op0, rtx op1)
 {
   rtx m;
-  rtx (*extract) (rtx, rtx, rtx);
+  rtx_insn *(*extract) (rtx, rtx, rtx);
   machine_mode mode;
 
   if ((MEM_P (op1) && !TARGET_AVX256_SPLIT_UNALIGNED_LOAD)
@@ -2368,6 +2368,21 @@ ix86_expand_copysign (rtx operands[])
       return;
     }
 
+  /* copysign (a, negative) is -fabs (a).  */
+  if ((mode == SFmode || mode == DFmode)
+      && CONST_DOUBLE_P (operands[2])
+      && real_isneg (CONST_DOUBLE_REAL_VALUE (operands[2])))
+    {
+      rtx src = gen_rtx_NEG (mode,
+			     gen_rtx_ABS (mode,
+					  force_reg (mode, operands[1])));
+      mask = ix86_build_signbit_mask (vmode, false, false);
+      rtvec par = gen_rtvec (2, gen_rtx_SET (operands[0], src),
+			     gen_rtx_USE (VOIDmode, mask));
+      emit_insn (gen_rtx_PARALLEL (VOIDmode, par));
+      return;
+    }
+
   dest = operands[0];
   vdest = lowpart_subreg (vmode, dest, mode);
   if (vdest == NULL_RTX)
@@ -2825,6 +2840,18 @@ ix86_prepare_fp_compare_args (enum rtx_code code, rtx *pop0, rtx *pop1)
   machine_mode op_mode = GET_MODE (op0);
   bool is_sse = SSE_FLOAT_MODE_SSEMATH_OR_HFBF_P (op_mode);
 
+  /* vcomisbf16 sets the flags like comiss, so EQ and NE would need both
+     ZF and PF when NaNs are honored; compare them in SFmode instead.  */
+  if (op_mode == BFmode
+      && TARGET_AVX10_2
+      && (code == EQ || code == NE)
+      && HONOR_NANS (BFmode))
+    {
+      *pop0 = ix86_expand_fast_convert_bf_to_sf (op0);
+      *pop1 = ix86_expand_fast_convert_bf_to_sf (op1);
+      return ix86_prepare_fp_compare_args (code, pop0, pop1);
+    }
+
   if (op_mode == BFmode && (!TARGET_AVX10_2 || flag_trapping_math))
     {
       rtx op = gen_lowpart (HImode, op0);
@@ -2945,9 +2972,11 @@ ix86_expand_fp_compare (enum rtx_code code, rtx op0, rtx op1)
     {
     case IX86_FPCMP_COMI:
       tmp = gen_rtx_COMPARE (CCFPmode, op0, op1);
-      /* VCOMX/VUCOMX only have DF/SF/HF mode instructions.  */
+      /* VCOMX/VUCOMX only have DF/SF/HF mode instructions, and only
+	 help when NaNs are honored.  */
       if (TARGET_AVX10_2
 	  && (code == EQ || code == NE)
+	  && HONOR_NANS (op_mode)
 	  && (op_mode == HFmode || op_mode == SFmode || op_mode == DFmode))
 	tmp = gen_rtx_UNSPEC (CCFPmode, gen_rtvec (1, tmp), UNSPEC_OPTCOMX);
       /* We only have vcomisbf16, No vcomubf16 nor vcomxbf16 */
@@ -3187,10 +3216,10 @@ ix86_expand_fp_spaceship (rtx dest, rtx op0, rtx op1, rtx op2)
       && GET_MODE (dest) == SImode)
     zero = force_reg (SImode, const0_rtx);
   rtx gt = ix86_expand_fp_compare (GT, op0, op1);
-  rtx l0 = op2 == const0_rtx ? gen_label_rtx () : NULL_RTX;
-  rtx l1 = op2 == const0_rtx ? gen_label_rtx () : NULL_RTX;
-  rtx l2 = TARGET_IEEE_FP ? gen_label_rtx () : NULL_RTX;
-  rtx lend = gen_label_rtx ();
+  rtx_code_label *l0 = op2 == const0_rtx ? gen_label_rtx () : nullptr;
+  rtx_code_label *l1 = op2 == const0_rtx ? gen_label_rtx () : nullptr;
+  rtx_code_label *l2 = TARGET_IEEE_FP ? gen_label_rtx () : nullptr;
+  rtx_code_label *lend = gen_label_rtx ();
   rtx tmp;
   rtx_insn *jmp;
   if (l2)
@@ -4767,6 +4796,43 @@ ix86_expand_fp_movcc (rtx operands[])
   return true;
 }
 
+/* Expand a conditional fma: operands[0] = operands[1]
+   ? fma (operands[2], operands[3], operands[4]) : operands[5].  */
+
+void
+ix86_expand_cond_fma (rtx operands[], bool neg_mult, bool neg_add)
+{
+  machine_mode mode = GET_MODE (operands[0]);
+  rtx mask = operands[1];
+  rtx op1 = operands[2], op2 = operands[3], op3 = operands[4];
+  rtx op4 = operands[5];
+  rtx tmp, fma;
+
+  /* The multiplication is commutative, so an else value equal to the
+     second operand for mult can be merged just like first operand
+     after swapping.  */
+  if (rtx_equal_p (op4, op2))
+    std::swap (op1, op2);
+
+  fma = gen_rtx_FMA (mode, neg_mult ? gen_rtx_NEG (mode, op1) : op1,
+		     op2, neg_add ? gen_rtx_NEG (mode, op3) : op3);
+
+  /* Do not emit an extra move.  */
+  if (rtx_equal_p (op4, op1)
+      || rtx_equal_p (op4, op3)
+      || op4 == CONST0_RTX (mode))
+    {
+      emit_insn (gen_rtx_SET (operands[0],
+			      gen_rtx_VEC_MERGE (mode, fma, op4, mask)));
+      return;
+    }
+
+  tmp = gen_reg_rtx (mode);
+  emit_insn (gen_rtx_SET (tmp, gen_rtx_VEC_MERGE (mode, fma,
+						  CONST0_RTX (mode), mask)));
+  emit_move_insn (operands[0], gen_rtx_VEC_MERGE (mode, tmp, op4, mask));
+}
+
 /* Helper for ix86_cmp_code_to_pcmp_immediate for int modes.  */
 
 static int
@@ -5099,7 +5165,7 @@ ix86_expand_int_sse_cmp (rtx dest, enum rtx_code code, rtx cop0, rtx cop1,
 		  || !vector_all_ones_operand (optrue, data_mode)
 		  || opfalse != CONST0_RTX (data_mode))))
 	{
-	  rtx (*gen) (rtx, rtx, rtx) = NULL;
+	  rtx_insn *(*gen) (rtx, rtx, rtx) = NULL;
 
 	  switch (mode)
 	    {
@@ -5139,21 +5205,21 @@ ix86_expand_int_sse_cmp (rtx dest, enum rtx_code code, rtx cop0, rtx cop1,
 	      break;
 	    case E_V8QImode:
 	      if (code == GTU && TARGET_SSE2)
-		gen = gen_uminv8qi3;
+		gen = gen_insn_uminv8qi3;
 	      else if (code == GT && TARGET_SSE4_1)
-		gen = gen_sminv8qi3;
+		gen = gen_insn_sminv8qi3;
 	      break;
 	    case E_V4QImode:
 	      if (code == GTU && TARGET_SSE2)
-		gen = gen_uminv4qi3;
+		gen = gen_insn_uminv4qi3;
 	      else if (code == GT && TARGET_SSE4_1)
-		gen = gen_sminv4qi3;
+		gen = gen_insn_sminv4qi3;
 	      break;
 	    case E_V2QImode:
 	      if (code == GTU && TARGET_SSE2)
-		gen = gen_uminv2qi3;
+		gen = gen_insn_uminv2qi3;
 	      else if (code == GT && TARGET_SSE4_1)
-		gen = gen_sminv2qi3;
+		gen = gen_insn_sminv2qi3;
 	      break;
 	    case E_V8HImode:
 	      if (code == GTU && TARGET_SSE4_1)
@@ -5163,15 +5229,15 @@ ix86_expand_int_sse_cmp (rtx dest, enum rtx_code code, rtx cop0, rtx cop1,
 	      break;
 	    case E_V4HImode:
 	      if (code == GTU && TARGET_SSE4_1)
-		gen = gen_uminv4hi3;
+		gen = gen_insn_uminv4hi3;
 	      else if (code == GT && TARGET_SSE2)
-		gen = gen_sminv4hi3;
+		gen = gen_insn_sminv4hi3;
 	      break;
 	    case E_V2HImode:
 	      if (code == GTU && TARGET_SSE4_1)
-		gen = gen_uminv2hi3;
+		gen = gen_insn_uminv2hi3;
 	      else if (code == GT && TARGET_SSE2)
-		gen = gen_sminv2hi3;
+		gen = gen_insn_sminv2hi3;
 	      break;
 	    case E_V4SImode:
 	      if (TARGET_SSE4_1)
@@ -5179,7 +5245,7 @@ ix86_expand_int_sse_cmp (rtx dest, enum rtx_code code, rtx cop0, rtx cop1,
 	      break;
 	    case E_V2SImode:
 	      if (TARGET_SSE4_1)
-		gen = (code == GTU) ? gen_uminv2si3 : gen_sminv2si3;
+		gen = (code == GTU) ? gen_insn_uminv2si3 : gen_insn_sminv2si3;
 	      break;
 	    case E_V2DImode:
 	      if (TARGET_AVX512VL)
@@ -6672,7 +6738,7 @@ ix86_expand_ashl_const (rtx operand, int count, machine_mode mode)
     }
   else
     {
-      rtx (*insn)(rtx, rtx, rtx);
+      rtx_insn *(*insn)(rtx, rtx, rtx);
 
       insn = mode == DImode ? gen_ashlsi3 : gen_ashldi3;
       emit_insn (insn (operand, operand, GEN_INT (count)));
@@ -6682,7 +6748,7 @@ ix86_expand_ashl_const (rtx operand, int count, machine_mode mode)
 void
 ix86_split_ashl (rtx *operands, rtx scratch, machine_mode mode)
 {
-  rtx (*gen_ashl3)(rtx, rtx, rtx);
+  rtx_insn *(*gen_ashl3)(rtx, rtx, rtx);
   rtx (*gen_shld)(rtx, rtx, rtx);
   int half_width = GET_MODE_BITSIZE (mode) >> 1;
   machine_mode half_mode;
@@ -6763,9 +6829,9 @@ ix86_split_ashl (rtx *operands, rtx scratch, machine_mode mode)
 	 pentium4 a bit; no one else seems to care much either way.  */
       else
 	{
-	  rtx (*gen_lshr3)(rtx, rtx, rtx);
-	  rtx (*gen_and3)(rtx, rtx, rtx);
-	  rtx (*gen_xor3)(rtx, rtx, rtx);
+	  rtx_insn *(*gen_lshr3)(rtx, rtx, rtx);
+	  rtx_insn *(*gen_and3)(rtx, rtx, rtx);
+	  rtx_insn *(*gen_xor3)(rtx, rtx, rtx);
 	  HOST_WIDE_INT bits;
 	  rtx x;
 
@@ -6837,7 +6903,7 @@ ix86_split_ashl (rtx *operands, rtx scratch, machine_mode mode)
 void
 ix86_split_ashr (rtx *operands, rtx scratch, machine_mode mode)
 {
-  rtx (*gen_ashr3)(rtx, rtx, rtx)
+  rtx_insn *(*gen_ashr3)(rtx, rtx, rtx)
     = mode == DImode ? gen_ashrsi3 : gen_ashrdi3;
   rtx (*gen_shrd)(rtx, rtx, rtx);
   int half_width = GET_MODE_BITSIZE (mode) >> 1;
@@ -6928,7 +6994,7 @@ ix86_split_ashr (rtx *operands, rtx scratch, machine_mode mode)
 void
 ix86_split_lshr (rtx *operands, rtx scratch, machine_mode mode)
 {
-  rtx (*gen_lshr3)(rtx, rtx, rtx)
+  rtx_insn *(*gen_lshr3)(rtx, rtx, rtx)
     = mode == DImode ? gen_lshrsi3 : gen_lshrdi3;
   rtx (*gen_shrd)(rtx, rtx, rtx);
   int half_width = GET_MODE_BITSIZE (mode) >> 1;
@@ -7073,7 +7139,7 @@ ix86_split_rshift_ndd (enum rtx_code code, rtx *operands, rtx scratch)
   gcc_assert (TARGET_APX_NDD);
   int half_width = GET_MODE_BITSIZE (TImode) >> 1;
   bool ashr_p = code == ASHIFTRT;
-  rtx (*gen_shr)(rtx, rtx, rtx) = ashr_p ? gen_ashrdi3
+  rtx_insn *(*gen_shr)(rtx, rtx, rtx) = ashr_p ? gen_ashrdi3
 					 : gen_lshrdi3;
 
   rtx low[2], high[2];
@@ -7184,7 +7250,7 @@ ix86_expand_v1ti_shift (enum rtx_code code, rtx operands[])
     {
       rtx tmp1 = ix86_expand_v1ti_to_ti (op1);
       rtx tmp2 = gen_reg_rtx (TImode);
-      rtx (*shift) (rtx, rtx, rtx)
+      rtx_insn *(*shift) (rtx, rtx, rtx)
 	    = (code == ASHIFT) ? gen_ashlti3 : gen_lshrti3;
       emit_insn (shift (tmp2, tmp1, operands[2]));
       rtx tmp3 = ix86_expand_ti_to_v1ti (tmp2);
@@ -7265,7 +7331,7 @@ ix86_expand_v1ti_rotate (enum rtx_code code, rtx operands[])
     {
       rtx tmp1 = ix86_expand_v1ti_to_ti (op1);
       rtx tmp2 = gen_reg_rtx (TImode);
-      rtx (*rotate) (rtx, rtx, rtx)
+      rtx_insn *(*rotate) (rtx, rtx, rtx)
 	    = (code == ROTATE) ? gen_rotlti3 : gen_rotrti3;
       emit_insn (rotate (tmp2, tmp1, operands[2]));
       rtx tmp3 = ix86_expand_ti_to_v1ti (tmp2);
@@ -11271,8 +11337,8 @@ ix86_expand_strlensi_unroll_1 (rtx out, rtx src, rtx align_rtx)
        tmp = gen_rtx_IF_THEN_ELSE (VOIDmode, tmp,
                             gen_rtx_LABEL_REF (VOIDmode, end_2_label),
                             pc_rtx);
-       tmp = emit_jump_insn (gen_rtx_SET (pc_rtx, tmp));
-       JUMP_LABEL (tmp) = end_2_label;
+       rtx_insn *jump = emit_jump_insn (gen_rtx_SET (pc_rtx, tmp));
+       JUMP_LABEL (jump) = end_2_label;
 
        /* Not in the first two.  Move two bytes forward.  */
        emit_insn (gen_lshrsi3 (tmpreg, tmpreg, GEN_INT (16)));
@@ -15002,8 +15068,8 @@ ix86_check_builtin_isa_match (unsigned int fcode,
      (OPTION_MASK_ISA_AVX512VL | OPTION_MASK_ISA2_AVX512BF16) or
        OPTION_MASK_ISA2_AVXNECONVERT
      OPTION_MASK_ISA_AES or (OPTION_MASK_ISA_AVX512VL | OPTION_MASK_ISA2_VAES)
-     OPTION_MASK_ISA2_AVX10_2 or OPTION_MASK_ISA2_AVXVNNIINT8
-     OPTION_MASK_ISA2_AVX10_2 or OPTION_MASK_ISA2_AVXVNNIINT16
+     OPTION_MASK_ISA2_AVX10V1AUX or OPTION_MASK_ISA2_AVXVNNIINT8
+     OPTION_MASK_ISA2_AVX10V1AUX or OPTION_MASK_ISA2_AVXVNNIINT16
      OPTION_MASK_ISA2_AMX_TILE or OPTION_MASK_ISA2_ACEV1
      where for each such pair it is sufficient if either of the ISAs is
      enabled, plus if it is ored with other options also those others.
@@ -15031,9 +15097,9 @@ ix86_check_builtin_isa_match (unsigned int fcode,
   SHARE_BUILTIN (OPTION_MASK_ISA_AES, 0, OPTION_MASK_ISA_AVX512VL,
 		 OPTION_MASK_ISA2_VAES);
   SHARE_BUILTIN (0, OPTION_MASK_ISA2_AVXVNNIINT8, 0,
-		 OPTION_MASK_ISA2_AVX10_2);
+		 OPTION_MASK_ISA2_AVX10V1AUX);
   SHARE_BUILTIN (0, OPTION_MASK_ISA2_AVXVNNIINT16, 0,
-		 OPTION_MASK_ISA2_AVX10_2);
+		 OPTION_MASK_ISA2_AVX10V1AUX);
   SHARE_BUILTIN (0, OPTION_MASK_ISA2_AMX_TILE, 0, OPTION_MASK_ISA2_ACEV1);
   isa = tmp_isa;
   isa2 = tmp_isa2;
@@ -18942,14 +19008,14 @@ ix86_expand_vector_init_interleave (machine_mode mode,
   machine_mode first_imode, second_imode, third_imode, inner_mode;
   int i, j;
   rtx op, op0, op1;
-  rtx (*gen_load_even) (rtx, rtx, rtx);
+  rtx_insn *(*gen_load_even) (rtx, rtx, rtx);
   rtx (*gen_interleave_first_low) (rtx, rtx, rtx);
   rtx (*gen_interleave_second_low) (rtx, rtx, rtx);
 
   switch (mode)
     {
     case E_V8HFmode:
-      gen_load_even = gen_vec_interleave_lowv8hf;
+      gen_load_even = gen_insn_vec_interleave_lowv8hf;
       gen_interleave_first_low = gen_vec_interleave_lowv4si;
       gen_interleave_second_low = gen_vec_interleave_lowv2di;
       inner_mode = HFmode;
@@ -18958,7 +19024,7 @@ ix86_expand_vector_init_interleave (machine_mode mode,
       third_imode = VOIDmode;
       break;
     case E_V8BFmode:
-      gen_load_even = gen_vec_interleave_lowv8bf;
+      gen_load_even = gen_insn_vec_interleave_lowv8bf;
       gen_interleave_first_low = gen_vec_interleave_lowv4si;
       gen_interleave_second_low = gen_vec_interleave_lowv2di;
       inner_mode = BFmode;
@@ -21178,7 +21244,7 @@ ix86_expand_vector_set (bool mmx_ok, rtx target, rtx val, int elt)
       };
   int i, j, n;
   machine_mode mmode = VOIDmode;
-  rtx (*gen_blendm) (rtx, rtx, rtx, rtx);
+  rtx_insn *(*gen_blendm) (rtx, rtx, rtx, rtx);
 
   if (!IN_RANGE (elt, 0, GET_MODE_NUNITS (mode)))
     {
@@ -21463,7 +21529,7 @@ half:
       if (TARGET_AVX512F)
 	{
 	  mmode = QImode;
-	  gen_blendm = gen_avx512f_blendmv8df;
+	  gen_blendm = gen_insn_avx512f_blendmv8df;
 	}
       break;
 
@@ -21471,7 +21537,7 @@ half:
       if (TARGET_AVX512F)
 	{
 	  mmode = QImode;
-	  gen_blendm = gen_avx512f_blendmv8di;
+	  gen_blendm = gen_insn_avx512f_blendmv8di;
 	}
       break;
 
@@ -21479,7 +21545,7 @@ half:
       if (TARGET_AVX512F)
 	{
 	  mmode = HImode;
-	  gen_blendm = gen_avx512f_blendmv16sf;
+	  gen_blendm = gen_insn_avx512f_blendmv16sf;
 	}
       break;
 
@@ -21487,7 +21553,7 @@ half:
       if (TARGET_AVX512F)
 	{
 	  mmode = HImode;
-	  gen_blendm = gen_avx512f_blendmv16si;
+	  gen_blendm = gen_insn_avx512f_blendmv16si;
 	}
       break;
 
@@ -21495,21 +21561,21 @@ half:
       if (TARGET_AVX512BW)
 	{
 	  mmode = SImode;
-	  gen_blendm = gen_avx512bw_blendmv32hf;
+	  gen_blendm = gen_insn_avx512bw_blendmv32hf;
 	}
       break;
     case E_V32BFmode:
       if (TARGET_AVX512BW)
 	{
 	  mmode = SImode;
-	  gen_blendm = gen_avx512bw_blendmv32bf;
+	  gen_blendm = gen_insn_avx512bw_blendmv32bf;
 	}
       break;
     case E_V32HImode:
       if (TARGET_AVX512BW)
 	{
 	  mmode = SImode;
-	  gen_blendm = gen_avx512bw_blendmv32hi;
+	  gen_blendm = gen_insn_avx512bw_blendmv32hi;
 	}
       else if (TARGET_AVX512F)
 	{
@@ -21523,7 +21589,7 @@ half:
       if (TARGET_AVX512BW)
 	{
 	  mmode = DImode;
-	  gen_blendm = gen_avx512bw_blendmv64qi;
+	  gen_blendm = gen_insn_avx512bw_blendmv64qi;
 	}
       else if (TARGET_AVX512F)
 	{
@@ -22116,7 +22182,7 @@ emit_reduc_half (rtx dest, rtx src, int i)
    DEST is the destination; IN is the input vector.  */
 
 void
-ix86_expand_reduc (rtx (*fn) (rtx, rtx, rtx), rtx dest, rtx in)
+ix86_expand_reduc (rtx_insn *(*fn) (rtx, rtx, rtx), rtx dest, rtx in)
 {
   rtx half, dst, vec = in;
   machine_mode mode = GET_MODE (in);
@@ -22502,7 +22568,7 @@ ix86_emit_i387_round (rtx op0, rtx op1)
   rtx res = gen_reg_rtx (outmode);
   rtx_code_label *jump_label = gen_label_rtx ();
   rtx (*floor_insn) (rtx, rtx);
-  rtx (*neg_insn) (rtx, rtx);
+  rtx_insn *(*neg_insn) (rtx, rtx);
   rtx_insn *insn;
   rtx tmp;
 
@@ -22816,8 +22882,8 @@ ix86_expand_sse_compare_and_jump (enum rtx_code code, rtx op0, rtx op1,
   tmp = gen_rtx_fmt_ee (code, VOIDmode, reg, const0_rtx);
   tmp = gen_rtx_IF_THEN_ELSE (VOIDmode, tmp,
 			      gen_rtx_LABEL_REF (VOIDmode, label), pc_rtx);
-  tmp = emit_jump_insn (gen_rtx_SET (pc_rtx, tmp));
-  JUMP_LABEL (tmp) = label;
+  rtx_insn *jump = emit_jump_insn (gen_rtx_SET (pc_rtx, tmp));
+  JUMP_LABEL (jump) = label;
 
   return label;
 }
@@ -23483,7 +23549,7 @@ ix86_expand_round_sse4 (rtx op0, rtx op1)
   rtx e1, e2, res, half;
   const struct real_format *fmt;
   REAL_VALUE_TYPE pred_half, half_minus_pred_half;
-  rtx (*gen_copysign) (rtx, rtx, rtx);
+  rtx_insn *(*gen_copysign) (rtx, rtx, rtx);
   rtx (*gen_round) (rtx, rtx, rtx);
 
   switch (mode)
@@ -25722,7 +25788,7 @@ static bool
 expand_vec_perm_interleave3 (struct expand_vec_perm_d *d)
 {
   unsigned i, nelt;
-  rtx (*gen) (rtx, rtx, rtx);
+  rtx_insn *(*gen) (rtx, rtx, rtx);
 
   if (d->one_operand_p)
     return false;
@@ -26104,7 +26170,7 @@ expand_vec_perm_psrlw_psllw_por (struct expand_vec_perm_d *d)
   unsigned i;
   rtx (*gen_shr) (rtx, rtx, rtx);
   rtx (*gen_shl) (rtx, rtx, rtx);
-  rtx (*gen_or) (rtx, rtx, rtx);
+  rtx_insn *(*gen_or) (rtx, rtx, rtx);
   machine_mode mode = VOIDmode;
 
   if (!TARGET_SSE2 || !d->one_operand_p)
@@ -26118,7 +26184,7 @@ expand_vec_perm_psrlw_psllw_por (struct expand_vec_perm_d *d)
       mode = V4HImode;
       gen_shr = gen_lshrv4hi3;
       gen_shl = gen_ashlv4hi3;
-      gen_or = gen_iorv4hi3;
+      gen_or = gen_insn_iorv4hi3;
       break;
     case E_V16QImode:
       mode = V8HImode;
@@ -26600,8 +26666,8 @@ expand_vec_perm_pslldq_psrldq_por (struct expand_vec_perm_d *d, bool pandn)
   bool clear_op0, clear_op1;
   unsigned inner_size;
   rtx op0, op1, dop1;
-  rtx (*gen_vec_shr) (rtx, rtx, rtx);
-  rtx (*gen_vec_shl) (rtx, rtx, rtx);
+  rtx_insn *(*gen_vec_shr) (rtx, rtx, rtx);
+  rtx_insn *(*gen_vec_shl) (rtx, rtx, rtx);
 
   /* pshufd can be used for V4SI/V2DI under TARGET_SSE2.  */
   if (!TARGET_SSE2 || (vmode != E_V16QImode && vmode != E_V8HImode))
@@ -26696,7 +26762,7 @@ expand_vec_perm_even_odd_pack (struct expand_vec_perm_d *d)
   int pblendw_i = 0;
   bool end_perm = false;
   machine_mode half_mode;
-  rtx (*gen_and) (rtx, rtx, rtx);
+  rtx_insn *(*gen_and) (rtx, rtx, rtx);
   rtx (*gen_pack) (rtx, rtx, rtx);
   rtx (*gen_shift) (rtx, rtx, rtx);
 
@@ -26712,7 +26778,7 @@ expand_vec_perm_even_odd_pack (struct expand_vec_perm_d *d)
       c = 0xffff;
       s = 16;
       half_mode = V2SImode;
-      gen_and = gen_andv2si3;
+      gen_and = gen_insn_andv2si3;
       gen_pack = gen_mmx_packusdw;
       gen_shift = gen_lshrv2si3;
       pblendw_i = 0x5;
@@ -26734,7 +26800,7 @@ expand_vec_perm_even_odd_pack (struct expand_vec_perm_d *d)
       c = 0xff;
       s = 8;
       half_mode = V4HImode;
-      gen_and = gen_andv4hi3;
+      gen_and = gen_insn_andv4hi3;
       gen_pack = gen_mmx_packuswb;
       gen_shift = gen_lshrv4hi3;
       break;
@@ -28032,9 +28098,9 @@ ix86_expand_vec_shift_qihi_constant (enum rtx_code code,
   rtx vec_const_and, vec_const_xor;
   rtx tmp, op1_subreg;
   rtx (*gen_shift) (rtx, rtx, rtx);
-  rtx (*gen_and) (rtx, rtx, rtx);
-  rtx (*gen_xor) (rtx, rtx, rtx);
-  rtx (*gen_sub) (rtx, rtx, rtx);
+  rtx_insn *(*gen_and) (rtx, rtx, rtx);
+  rtx_insn *(*gen_xor) (rtx, rtx, rtx);
+  rtx_insn *(*gen_sub) (rtx, rtx, rtx);
 
   /* Only optimize shift by constant.  */
   if (!CONST_INT_P (op2))
@@ -28290,7 +28356,7 @@ ix86_expand_vecop_qihi2 (enum rtx_code code, rtx dest, rtx op1, rtx op2)
   machine_mode himode, qimode = GET_MODE (dest);
   machine_mode wqimode;
   rtx qop1, qop2, hop1, hop2, hdest;
-  rtx (*gen_truncate)(rtx, rtx) = NULL;
+  rtx_insn *(*gen_truncate) (rtx, rtx) = NULL;
   bool op2vec = GET_MODE_CLASS (GET_MODE (op2)) == MODE_VECTOR_INT;
   bool uns_p = code != ASHIFTRT;
 
@@ -28318,7 +28384,7 @@ ix86_expand_vecop_qihi2 (enum rtx_code code, rtx dest, rtx op1, rtx op2)
       break;
     case E_V32QImode:
       himode = V32HImode;
-      gen_truncate = gen_truncv32hiv32qi2;
+      gen_truncate = gen_insn_truncv32hiv32qi2;
       break;
     default:
       gcc_unreachable ();
@@ -28368,8 +28434,8 @@ ix86_expand_vecop_qihi (enum rtx_code code, rtx dest, rtx op1, rtx op2)
 {
   machine_mode qimode = GET_MODE (dest);
   machine_mode himode;
-  rtx (*gen_il) (rtx, rtx, rtx);
-  rtx (*gen_ih) (rtx, rtx, rtx);
+  rtx_insn *(*gen_il) (rtx, rtx, rtx);
+  rtx_insn *(*gen_ih) (rtx, rtx, rtx);
   rtx op1_l, op1_h, op2_l, op2_h, res_l, res_h;
   bool op2vec = GET_MODE_CLASS (GET_MODE (op2)) == MODE_VECTOR_INT;
   struct expand_vec_perm_d d;
@@ -28412,17 +28478,17 @@ ix86_expand_vecop_qihi (enum rtx_code code, rtx dest, rtx op1, rtx op2)
       switch (qimode)
 	{
 	case E_V16QImode:
-	  gen_il = gen_vec_interleave_lowv16qi;
-	  gen_ih = gen_vec_interleave_highv16qi;
+	  gen_il = gen_insn_vec_interleave_lowv16qi;
+	  gen_ih = gen_insn_vec_interleave_highv16qi;
 	  break;
 	case E_V32QImode:
-	  gen_il = gen_avx2_interleave_lowv32qi;
-	  gen_ih = gen_avx2_interleave_highv32qi;
+	  gen_il = gen_insn_avx2_interleave_lowv32qi;
+	  gen_ih = gen_insn_avx2_interleave_highv32qi;
 	  full_interleave = false;
 	  break;
 	case E_V64QImode:
-	  gen_il = gen_avx512bw_interleave_lowv64qi;
-	  gen_ih = gen_avx512bw_interleave_highv64qi;
+	  gen_il = gen_insn_avx512bw_interleave_lowv64qi;
+	  gen_ih = gen_insn_avx512bw_interleave_highv64qi;
 	  full_interleave = false;
 	  break;
 	default:
@@ -28811,7 +28877,7 @@ ix86_expand_sse2_mulvxdi3 (rtx op0, rtx op1, rtx op2)
   else
     {
       machine_mode nmode;
-      rtx (*umul) (rtx, rtx, rtx);
+      rtx_insn *(*umul) (rtx, rtx, rtx);
 
       if (mode == V2DImode)
 	{
@@ -28864,7 +28930,7 @@ ix86_expand_umulvndi_highpart (rtx op0, rtx op1, rtx op2)
 {
   /* The following sequence can be used with SSE2.  */
   machine_mode mode = GET_MODE (op0);
-  rtx (*umul) (rtx, rtx, rtx);
+  rtx_insn *(*umul) (rtx, rtx, rtx);
   machine_mode nmode;
   if (mode == V2DImode)
     {
@@ -29176,7 +29242,7 @@ ix86_expand_pinsr (rtx *operands)
     case E_V1TImode:
       {
 	machine_mode srcmode, dstmode;
-	rtx (*pinsr)(rtx, rtx, rtx, rtx);
+	rtx_insn *(*pinsr)(rtx, rtx, rtx, rtx);
 	rtx d;
 
 	if (!int_mode_for_size (size, 0).exists (&srcmode))
@@ -29188,21 +29254,21 @@ ix86_expand_pinsr (rtx *operands)
 	    if (!TARGET_SSE4_1)
 	      return false;
 	    dstmode = V16QImode;
-	    pinsr = gen_sse4_1_pinsrb;
+	    pinsr = gen_insn_sse4_1_pinsrb;
 	    break;
 
 	  case E_HImode:
 	    if (!TARGET_SSE2)
 	      return false;
 	    dstmode = V8HImode;
-	    pinsr = gen_sse2_pinsrw;
+	    pinsr = gen_insn_sse2_pinsrw;
 	    break;
 
 	  case E_SImode:
 	    if (!TARGET_SSE4_1)
 	      return false;
 	    dstmode = V4SImode;
-	    pinsr = gen_sse4_1_pinsrd;
+	    pinsr = gen_insn_sse4_1_pinsrd;
 	    break;
 
 	  case E_DImode:
@@ -29210,7 +29276,7 @@ ix86_expand_pinsr (rtx *operands)
 	    if (!TARGET_SSE4_1)
 	      return false;
 	    dstmode = V2DImode;
-	    pinsr = gen_sse4_1_pinsrq;
+	    pinsr = gen_insn_sse4_1_pinsrq;
 	    break;
 
 	  default:
@@ -29366,8 +29432,8 @@ ix86_expand_cmpxchg_loop (rtx *ptarget_bool, rtx target_val,
   rtx_code_label *cmp_label = NULL;
   rtx_code_label *done_label = NULL;
   rtx target_bool = NULL_RTX, new_mem = NULL_RTX;
-  rtx (*gen) (rtx, rtx, rtx, rtx, rtx) = NULL;
-  rtx (*gendw) (rtx, rtx, rtx, rtx, rtx, rtx) = NULL;
+  rtx_insn *(*gen) (rtx, rtx, rtx, rtx, rtx) = NULL;
+  rtx_insn *(*gendw) (rtx, rtx, rtx, rtx, rtx, rtx) = NULL;
   machine_mode mode = GET_MODE (target_val), hmode = mode;
 
   if (*ptarget_bool == NULL)
@@ -29385,26 +29451,26 @@ ix86_expand_cmpxchg_loop (rtx *ptarget_bool, rtx target_val,
   switch (mode)
     {
     case E_TImode:
-      gendw = gen_atomic_compare_and_swapti_doubleword;
+      gendw = gen_insn_atomic_compare_and_swapti_doubleword;
       hmode = DImode;
       break;
     case E_DImode:
       if (doubleword)
 	{
-	  gendw = gen_atomic_compare_and_swapdi_doubleword;
+	  gendw = gen_insn_atomic_compare_and_swapdi_doubleword;
 	  hmode = SImode;
 	}
       else
-	gen = gen_atomic_compare_and_swapdi_1;
+	gen = gen_insn_atomic_compare_and_swapdi_1;
       break;
     case E_SImode:
-      gen = gen_atomic_compare_and_swapsi_1;
+      gen = gen_insn_atomic_compare_and_swapsi_1;
       break;
     case E_HImode:
-      gen = gen_atomic_compare_and_swaphi_1;
+      gen = gen_insn_atomic_compare_and_swaphi_1;
       break;
     case E_QImode:
-      gen = gen_atomic_compare_and_swapqi_1;
+      gen = gen_insn_atomic_compare_and_swapqi_1;
       break;
     default:
       gcc_unreachable ();
@@ -29597,7 +29663,7 @@ ix86_gen_ccmp_next (rtx_insn **prep_seq, rtx_insn **gen_seq, rtx prev,
   int unsignedp = TYPE_UNSIGNED (TREE_TYPE (treeop0));
   insn_code icode;
   rtx_code prev_code;
-  struct expand_operand ops[5];
+  struct expand_operand ops[6];
   int dfv;
 
   /* Exit early for non integer modes to avoid O(n^2) part of expand_operands. */
@@ -29626,26 +29692,31 @@ ix86_gen_ccmp_next (rtx_insn **prep_seq, rtx_insn **gen_seq, rtx prev,
   dfv = ix86_get_flags_cc ((rtx_code) cmp_code);
 
   prev_code = GET_CODE (prev);
-  /* Fixup FP compare code here.  */
-  if (GET_MODE (XEXP (prev, 0)) == CCFPmode)
-    prev_code = ix86_fp_compare_code_to_integer (prev_code);
+  /* Keep the CC mode of the previous compare, except fixup FP compare
+     code to the integer one here.  */
+  rtx flags = XEXP (prev, 0);
+  if (GET_MODE (flags) == CCFPmode)
+    {
+      prev_code = ix86_fp_compare_code_to_integer (prev_code);
+      flags = gen_rtx_REG (CCmode, FLAGS_REG);
+    }
 
   if (bit_code != AND)
     prev_code = reverse_condition (prev_code);
   else
     dfv = (int)(dfv ^ 1);
 
-  prev = gen_rtx_fmt_ee (prev_code, VOIDmode, XEXP (prev, 0),
-			 const0_rtx);
+  prev = gen_rtx_fmt_ee (prev_code, VOIDmode, flags, const0_rtx);
 
   create_fixed_operand (&ops[0], target);
   create_fixed_operand (&ops[1], prev);
   create_fixed_operand (&ops[2], op0);
   create_fixed_operand (&ops[3], op1);
   create_fixed_operand (&ops[4], GEN_INT (dfv));
+  create_fixed_operand (&ops[5], flags);
 
   push_to_sequence (*gen_seq);
-  if (!maybe_expand_insn (icode, 5, ops))
+  if (!maybe_expand_insn (icode, 6, ops))
     {
       end_sequence ();
       return NULL_RTX;
@@ -30524,10 +30595,10 @@ ix86_expand_vector_bf2sf_with_vec_perm (rtx dest, rtx src)
   emit_move_insn (dest, lowpart_subreg (GET_MODE (dest), target, vperm_mode));
 }
 
-/* Implement bitreverse<mode>2 using gf2p8affineqb.  */
+/* Implement bitreverse<mode>2 using vbitrevb or gf2p8affineqb.  */
 
 void
-ix86_expand_gfni_bitreverse (rtx dest, rtx src)
+ix86_expand_bitreverse (rtx dest, rtx src)
 {
   machine_mode mode = GET_MODE (dest);
   rtx temp;
@@ -30574,18 +30645,24 @@ ix86_expand_gfni_bitreverse (rtx dest, rtx src)
     }
   src = temp;
   temp = gen_reg_rtx (V16QImode);
-  rtx src2 = gen_rtx_CONST_VECTOR (V16QImode,
-				   gen_rtvec (16, GEN_INT (1), GEN_INT (2),
-					      GEN_INT (4), GEN_INT (8),
-					      GEN_INT (16), GEN_INT (32),
-					      GEN_INT (64), GEN_INT (-128),
-					      GEN_INT (1), GEN_INT (2),
-					      GEN_INT (4), GEN_INT (8),
-					      GEN_INT (16), GEN_INT (32),
-					      GEN_INT (64), GEN_INT (-128)));
-  src2 = validize_mem (force_const_mem (V16QImode, src2));
   src = lowpart_subreg (V16QImode, src, GET_MODE (src));
-  emit_insn (gen_vgf2p8affineqb_v16qi (temp, src, src2, const0_rtx));
+  if (TARGET_AVX512BMM && TARGET_AVX512VL)
+    emit_insn (gen_avx512bmm_vbitrevb_v16qi (temp, src));
+  else if (TARGET_GFNI)
+    {
+      rtx src2 = gen_rtx_CONST_VECTOR (V16QImode,
+				       gen_rtvec (16, GEN_INT (1), GEN_INT (2),
+						  GEN_INT (4), GEN_INT (8),
+						  GEN_INT (16), GEN_INT (32),
+						  GEN_INT (64), GEN_INT (-128),
+						  GEN_INT (1), GEN_INT (2),
+						  GEN_INT (4), GEN_INT (8),
+						  GEN_INT (16), GEN_INT (32),
+						  GEN_INT (64),
+						  GEN_INT (-128)));
+      src2 = validize_mem (force_const_mem (V16QImode, src2));
+      emit_insn (gen_vgf2p8affineqb_v16qi (temp, src, src2, const0_rtx));
+    }
   if (mode == QImode)
     {
       rtx temp1 = gen_reg_rtx (SImode);
@@ -30623,7 +30700,7 @@ ix86_expand_gfni_bitreverse (rtx dest, rtx src)
 	}
       rtx temp4 = gen_reg_rtx (GET_MODE (target));
       rtx temp5 = gen_reg_rtx (GET_MODE (target));
-      rtx (*gen_bswap) (rtx, rtx)
+      rtx_insn *(*gen_bswap) (rtx, rtx)
 	= mode == TImode ? gen_bswapdi2 : gen_bswapsi2;
       emit_insn (gen_bswap (temp4, target));
       emit_insn (gen_bswap (temp5, temp1));

@@ -5477,7 +5477,7 @@ reemit_notes (rtx_insn *insn)
 
 /* Move INSN.  Reemit notes if needed.  Update CFG, if needed.  */
 static void
-move_insn (rtx_insn *insn, rtx_insn *last, rtx nt)
+move_insn (rtx_insn *insn, rtx_insn *last, rtx_insn *nt)
 {
   if (PREV_INSN (insn) != last)
     {
@@ -8330,7 +8330,7 @@ sched_create_recovery_edges (basic_block first_bb, basic_block rec,
 	{
 	  /* We don't need the same note for the check because
 	     any_condjump_p (check) == true.  */
-	  CROSSING_JUMP_P (jump) = 1;
+	  set_crossing_jump (jump, true);
 	}
       edge_flags = EDGE_CROSSING;
     }

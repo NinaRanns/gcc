@@ -270,6 +270,11 @@ This includes GNAT tools such as @command{gnatmake} and
 @command{gnatlink}, since the Ada front end is written in Ada and
 uses some GNAT-specific extensions.
 
+You may set the @env{ADAC} environment variable to use a compiler driver
+other than @env{CC} to compile the Ada (stage1, if bootstrapping) front
+end. @env{GNATMAKE} and @env{GNATBIND} environment variables may need to
+be set as well.
+
 In order to build a cross compiler, it is strongly recommended to install
 the new compiler as native first, and then use it to build the cross
 compiler. Other native compiler versions may work but this is not guaranteed and
@@ -346,6 +351,12 @@ Python3 is required if you want to build the complete Modula-2
 documentation including the target @code{SYSTEM} definition module.
 If Python3 is unavailable Modula-2 documentation will include a target
 independent version of the SYSTEM modules.
+
+If plugins are enabled, a compile time call flow analysis shared
+library @file{m2rte.so} is built.  This plugin performs a limited
+amount of compile time static analysis in an attempt to detect runtime
+Modula-2 exceptions at compile time.  The plugin @file{m2rte.so}
+depends upon @file{-lstdc++}.
 
 @item @anchor{gccrs-prerequisite}gccrs
 
@@ -1916,6 +1927,19 @@ Produce code conforming to version 20190608.
 Produce code conforming to version 20191213.
 @end table
 In the absence of this configuration option the default version is 20191213.
+
+@item --with-errata=@var{list}
+On RISC-V targets, enable the workarounds for the hardware errata in the
+comma-separated @var{list} by default, as if the matching
+@option{-mfix-@var{erratum}} options were given.  @var{list} can also be
+@samp{all} for every erratum GCC knows about, or @samp{none}, which is the
+default.  The @option{-mno-fix-@var{erratum}} options still disable them.
+The errata GCC knows about are:
+@table @code
+@item sifive-mal-9174
+@itemx sifive-mal-9191
+See @option{-mfix-sifive-mal-9174}.
+@end table
 
 @item --enable-__cxa_atexit
 Define if you want to use @code{__cxa_atexit}, rather than @code{atexit},

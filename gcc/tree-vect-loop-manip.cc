@@ -1468,7 +1468,25 @@ vect_set_loop_condition (class loop *loop, edge loop_e, loop_vec_info loop_vinfo
       edge latch_exit_edge = make_edge (latch, loop_e->dest, exit_flags);
       latch_exit_edge->probability = loop_e->probability;
       latch_exit_edge->count () = loop_e->count ();
-      copy_phi_arg_into_existing_phi (loop_e, latch_exit_edge);
+
+      /* The header exit uses values from before the iteration.  The latch
+	 exit follows the body, so use the backedge values of header PHIs.  The
+	 earlier code in vect_do_peeling corrected the scalar IVs, but the line
+	 below still copies the old reduction values to the new exit.  Correct
+	 these by populating the redirect map with the backedge values before
+	 copying the PHIs.  */
+      for (gphi_iterator gsi = gsi_start_phis (loop->header);
+	   !gsi_end_p (gsi); gsi_next (&gsi))
+	{
+	  gphi *phi = gsi.phi ();
+	  auto locus = gimple_phi_arg_location_from_edge (phi, latch_e);
+	  redirect_edge_var_map_add (latch_exit_edge, gimple_phi_result (phi),
+				     PHI_ARG_DEF_FROM_EDGE (phi, latch_e),
+				     locus);
+	}
+
+      copy_phi_arg_into_existing_phi (loop_e, latch_exit_edge, true);
+
       if (gphi *vphi = get_virtual_phi (latch_exit_edge->dest))
 	SET_PHI_ARG_DEF_ON_EDGE (vphi, latch_exit_edge,
 				 get_live_virtual_operand_on_edge
@@ -3571,6 +3589,10 @@ vect_do_peeling (loop_vec_info loop_vinfo, tree niters, tree nitersm1,
 
       gcc_assert (prolog);
       prolog->force_vectorize = false;
+      /* Assumptions are only versioned for the main exit, others might
+	 still be taken, so do not mislead later passes.  */
+      if (LOOP_VINFO_EARLY_BREAKS (loop_vinfo))
+	loop_constraint_clear (prolog, LOOP_C_FINITE);
 
       first_loop = prolog;
       reset_original_copy_tables ();
@@ -3632,9 +3654,11 @@ vect_do_peeling (loop_vec_info loop_vinfo, tree niters, tree nitersm1,
 	}
       bool new_var_p = false;
       niters = vect_build_loop_niters (loop_vinfo, &new_var_p);
-      /* It's guaranteed that vector loop bound before vectorization is at
-	 least VF, so set range information for newly generated var.  */
-      if (new_var_p)
+      /* Without partial vectors, it's guaranteed that vector loop bound
+	 before vectorization is at least VF, so set range information for
+	 newly generated var.  */
+      if (new_var_p
+	  && !LOOP_VINFO_USING_PARTIAL_VECTORS_P (loop_vinfo))
 	{
 	  int_range<1> vr (type,
 			   wi::to_wide (build_int_cst (type, lowest_vf)),
@@ -3681,6 +3705,10 @@ vect_do_peeling (loop_vec_info loop_vinfo, tree niters, tree nitersm1,
       gcc_assert (epilog);
       gcc_assert (new_epilog_e);
       epilog->force_vectorize = false;
+      /* Assumptions are only versioned for the main exit, others might
+	 still be taken, so do not mislead later passes.  */
+      if (!vect_epilogues && LOOP_VINFO_EARLY_BREAKS (loop_vinfo))
+	loop_constraint_clear (epilog, LOOP_C_FINITE);
       bb_before_epilog = loop_preheader_edge (epilog)->src;
 
       /* Scalar version loop may be preferred.  In this case, add guard
@@ -3862,27 +3890,27 @@ vect_do_peeling (loop_vec_info loop_vinfo, tree niters, tree nitersm1,
 	  gcall *tmp_call = gimple_build_call_internal (IFN_VARYING, 0);
 	  gimple_call_set_lhs (tmp_call, tmp_niters_vf);
 	  auto header_gsi = gsi_after_labels (loop->header);
-	  gsi_insert_after (&header_gsi, tmp_call, GSI_SAME_STMT);
+	  gsi_insert_before (&header_gsi, tmp_call, GSI_SAME_STMT);
 
 	  if (!(LOOP_VINFO_NITERS_UNCOUNTED_P (loop_vinfo)
 		&& get_loop_exit_edges (loop).length () == 1)
 	      && LOOP_VINFO_EARLY_BRK_NEEDS_EPILOG (loop_vinfo))
-	  {
-	    basic_block exit_bb = NULL;
-	    edge update_e = NULL;
+	    {
+	      basic_block exit_bb = NULL;
+	      edge update_e = NULL;
 
-	    /* Identify the early exit merge block.  I wish we had stored
-	       this.  */
-	    for (auto e : get_loop_exit_edges (loop))
-	      if (e != LOOP_VINFO_MAIN_EXIT (loop_vinfo))
-		{
-		  exit_bb = e->dest;
-		  update_e = single_succ_edge (exit_bb);
-		  break;
-		}
-	    vect_update_ivs_after_vectorizer (loop_vinfo, tmp_niters_vf,
-					      update_e, true);
-	  }
+	      /* Identify the early exit merge block.  I wish we had stored
+		 this.  */
+	      for (auto e : get_loop_exit_edges (loop))
+		if (e != LOOP_VINFO_MAIN_EXIT (loop_vinfo))
+		  {
+		    exit_bb = e->dest;
+		    update_e = single_succ_edge (exit_bb);
+		    break;
+		  }
+	      vect_update_ivs_after_vectorizer (loop_vinfo, tmp_niters_vf,
+						update_e, true);
+	    }
 	  if (uncounted_p)
 	    vector_iters_vf = tmp_niters_vf;
 
@@ -3890,7 +3918,7 @@ vect_do_peeling (loop_vec_info loop_vinfo, tree niters, tree nitersm1,
 	}
 
       vect_update_ivs_after_vectorizer (loop_vinfo, vector_iters_vf,
-				       update_e, uncounted_p);
+					update_e, uncounted_p);
 
       /* Recalculate the dominators after adding the guard edge.  */
       if (LOOP_VINFO_EARLY_BREAKS (loop_vinfo))
@@ -3938,8 +3966,6 @@ vect_do_peeling (loop_vec_info loop_vinfo, tree niters, tree nitersm1,
       LOOP_VINFO_LOOP (epilogue_vinfo) = epilog;
       LOOP_VINFO_MAIN_EXIT (epilogue_vinfo)
 	= LOOP_VINFO_EPILOGUE_MAIN_EXIT (loop_vinfo);
-
-      loop_constraint_clear (epilog, LOOP_C_INFINITE);
 
       /* We now must calculate the number of NITERS performed by the previous
 	 loop and EPILOGUE_NITERS to be performed by the epilogue.  */

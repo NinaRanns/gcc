@@ -1799,76 +1799,6 @@ get_frm_mode (rtx operand)
   gcc_unreachable ();
 }
 
-/* Expand vector extraction from a SUBREG source using slidedown.
-   Handles patterns like (subreg:V4DI (reg:V8DI) 32) by emitting
-   a slidedown instruction when extracting non-low parts.
-   Return true if the move was handled and emitted.  */
-static bool
-expand_vector_subreg_extract (rtx dest, rtx src)
-{
-  gcc_assert (SUBREG_P (src) && REG_P (SUBREG_REG (src)));
-
-  machine_mode mode = GET_MODE (dest);
-  machine_mode inner_mode = GET_MODE (SUBREG_REG (src));
-
-  gcc_assert (VECTOR_MODE_P (mode));
-  gcc_assert (VECTOR_MODE_P (inner_mode));
-
-  poly_uint16 outer_size = GET_MODE_BITSIZE (mode);
-  poly_uint16 inner_size = GET_MODE_BITSIZE (inner_mode);
-
-  poly_uint16 factor;
-  if (riscv_tuple_mode_p (inner_mode)
-      || !multiple_p (inner_size, outer_size, &factor)
-      || !factor.is_constant ()
-      || !pow2p_hwi (factor.to_constant ())
-      || factor.to_constant () <= 1)
-    return false;
-
-  enum vlmul_type lmul = get_vlmul (mode);
-  enum vlmul_type inner_lmul = get_vlmul (inner_mode);
-
-  /* These are just "renames".  */
-  if ((inner_lmul == LMUL_2 || inner_lmul == LMUL_4 || inner_lmul == LMUL_8)
-      && (lmul == LMUL_1 || lmul == LMUL_2 || lmul == LMUL_4))
-    return false;
-
-  poly_uint64 outer_nunits = GET_MODE_NUNITS (mode);
-  poly_uint64 subreg_byte = SUBREG_BYTE (src);
-
-  /* Calculate which part we're extracting (0 for low half, 1 for
-     higher half/quarter, etc.)  */
-  uint64_t part;
-  if (!exact_div (subreg_byte * BITS_PER_UNIT, outer_size).is_constant (&part))
-    return false;
-
-  rtx inner_reg = SUBREG_REG (src);
-  rtx tmp_out = gen_reg_rtx (mode);
-
-  if (part == 0)
-    {
-      /* Emit a direct reg-reg set here instead of emit_move_insn as that
-	 would trigger another legitimize_move.  */
-      emit_insn (gen_rtx_SET (tmp_out, gen_lowpart (mode, inner_reg)));
-    }
-  else
-    {
-      /* Extracting a non-zero part means we need to slide down.  */
-      poly_uint64 slide_count = part * outer_nunits;
-
-      rtx tmp = gen_reg_rtx (inner_mode);
-      rtx ops[] = {tmp, inner_reg, gen_int_mode (slide_count, Pmode)};
-      insn_code icode = code_for_pred_slide (UNSPEC_VSLIDEDOWN, inner_mode);
-      emit_vlmax_insn (icode, BINARY_OP, ops);
-
-      /* Extract the low part after sliding.  */
-      emit_insn (gen_rtx_SET (tmp_out, gen_lowpart (mode, tmp)));
-    }
-
-  emit_move_insn (dest, tmp_out);
-  return true;
-}
-
 /* Expand a pre-RA RVV data move from SRC to DEST.
    It expands move for RVV fractional vector modes.
    Return true if the move as already been emitted.  */
@@ -1881,24 +1811,6 @@ legitimize_move (rtx dest, rtx *srcp)
     {
       expand_const_vector (dest, src);
       return true;
-    }
-
-  /* The canonical way of extracting vectors from vectors is the vec_extract
-     optab with appropriate source and dest modes.  This is rather a VLS style
-     approach, though as we would need to enumerate all dest modes that are
-     half, quarter, etc. the size of the source.  It becomes particularly
-     cumbersome if we have a mix of VLA and VLS, i.e. extracting a smaller
-     VLS vector from a "VLA" vector.  Therefore we recognize patterns like
-       (set reg:V4DI
-	  (subreg:V4DI (reg:V8DI) offset))
-     and transform them into vector slidedowns.  */
-  if (SUBREG_P (src) && REG_P (SUBREG_REG (src))
-      && VECTOR_MODE_P (GET_MODE (SUBREG_REG (src)))
-      && VECTOR_MODE_P (mode)
-      && !lra_in_progress)
-    {
-      if (expand_vector_subreg_extract (dest, src))
-	return true;
     }
 
   if (riscv_vls_mode_p (mode))
@@ -3975,6 +3887,50 @@ shuffle_slide_patterns (struct expand_vec_perm_d *d)
   return true;
 }
 
+/* Implement extraction of a D.OP_MODE sized part of D.OP0.  */
+static bool
+shuffle_extract_patterns (struct expand_vec_perm_d *d)
+{
+  poly_uint64 extract_size = GET_MODE_SIZE (d->vmode);
+  poly_uint64 full_size = GET_MODE_SIZE (d->op_mode);
+
+  if (maybe_ge (extract_size, full_size))
+    return false;
+
+  if (maybe_ne (GET_MODE_UNIT_SIZE (d->vmode),
+		GET_MODE_UNIT_SIZE (d->op_mode)))
+    return false;
+
+  if (!d->one_vector_p)
+    return false;
+
+  if (maybe_gt (GET_MODE_NUNITS (d->vmode) + d->perm[0],
+		GET_MODE_NUNITS (d->op_mode)))
+    return false;
+
+  /* We can only extract consecutive parts.  */
+  if (!d->perm.series_p (0, 1, d->perm[0], 1))
+    return false;
+
+  if (d->testing_p)
+    return true;
+
+  rtx tmp;
+  if (known_ne (d->perm[0], 0))
+    {
+      tmp = gen_reg_rtx (d->op_mode);
+      rtx ops[] = {tmp, d->op0, gen_int_mode (d->perm[0], Pmode)};
+      insn_code icode = code_for_pred_slide (UNSPEC_VSLIDEDOWN, d->op_mode);
+      emit_vlmax_insn (icode, BINARY_OP, ops);
+    }
+  else
+    tmp = d->op0;
+
+  emit_move_insn (d->target, gen_lowpart (d->vmode, tmp));
+
+  return true;
+}
+
 /* Recognize interleaving patterns like [0 4 1 5].  */
 
 static bool
@@ -4092,13 +4048,10 @@ shuffle_even_odd_patterns (struct expand_vec_perm_d *d)
 
   /* When the element width is smaller than the greatest ELEN, we can use two
      vnsrl instructions, each extracting the even/odd elements of one source,
-     and a vslideup instruction to merge them into one vector.
+     and a vslideup instruction to merge them into one vector.  */
 
-     We still need the natural-size check to avoid multi-register spills
-     for LMUL > 1 cases.  */
   unsigned int max_elen = TARGET_VECTOR_ELEN_64 ? 64 : 32;
-  if (GET_MODE_BITSIZE (GET_MODE_INNER (vmode)) * 2 <= max_elen
-      && known_le (GET_MODE_SIZE (vmode), riscv_regmode_natural_size (vmode)))
+  if (GET_MODE_BITSIZE (GET_MODE_INNER (vmode)) * 2 <= max_elen)
     {
       unsigned int elen = GET_MODE_BITSIZE (GET_MODE_INNER (vmode));
       unsigned int elen2x = elen * 2;
@@ -4112,16 +4065,19 @@ shuffle_even_odd_patterns (struct expand_vec_perm_d *d)
       /* TODO: Although vec_concat is supported, it does not cover mixed
 	 VLA/VLS modes under -mrvv-vector-bits=zvl.  Keep these lowpart
 	 subreg workarounds for now.  */
-      rtx tmp = gen_reg_rtx (vmode);
+      rtx low = gen_reg_rtx (vmode);
+      rtx high = gen_reg_rtx (vmode);
+      emit_clobber (low);
+      emit_clobber (high);
       rtx ops_shift1[]
-	= {gen_lowpart (vmode_half, d->target),
+	= {gen_lowpart (vmode_half, low),
 	   gen_lowpart (vmode_elen2x, d->op0), gen_int_mode (shift_amt, Pmode)};
       rtx ops_shift2[]
-	= {gen_lowpart (vmode_half, tmp), gen_lowpart (vmode_elen2x, d->op1),
+	= {gen_lowpart (vmode_half, high), gen_lowpart (vmode_elen2x, d->op1),
 	   gen_int_mode (shift_amt, Pmode)};
       emit_vlmax_insn (icode, BINARY_OP, ops_shift1);
       emit_vlmax_insn (icode, BINARY_OP, ops_shift2);
-      rtx ops[] = {d->target, d->target, tmp, gen_int_mode (vlen / 2, Pmode)};
+      rtx ops[] = {d->target, low, high, gen_int_mode (vlen / 2, Pmode)};
       icode = code_for_pred_slide (UNSPEC_VSLIDEUP, vmode);
       emit_vlmax_insn (icode, SLIDEUP_OP_MERGE, ops);
       return true;
@@ -4141,14 +4097,15 @@ shuffle_even_odd_patterns (struct expand_vec_perm_d *d)
   rtx mask = force_reg (mask_mode, builder.build ());
 
   insn_code icode = code_for_pred_compress (vmode);
-  rtx ops1[] = {d->target, d->op0, mask};
+  rtx low = gen_reg_rtx (vmode);
+  rtx ops1[] = {low, d->op0, mask};
   emit_vlmax_insn (icode, COMPRESS_OP, ops1);
 
-  rtx tmp2 = gen_reg_rtx (vmode);
-  rtx ops2[] = {tmp2, d->op1, mask};
+  rtx high = gen_reg_rtx (vmode);
+  rtx ops2[] = {high, d->op1, mask};
   emit_vlmax_insn (icode, COMPRESS_OP, ops2);
 
-  rtx ops[] = {d->target, d->target, tmp2, gen_int_mode (vlen / 2, Pmode)};
+  rtx ops[] = {d->target, low, high, gen_int_mode (vlen / 2, Pmode)};
   icode = code_for_pred_slide (UNSPEC_VSLIDEUP, vmode);
   emit_vlmax_insn (icode, SLIDEUP_OP_MERGE, ops);
 
@@ -4235,12 +4192,20 @@ shuffle_bswap_pattern (struct expand_vec_perm_d *d)
   step = diff + 1;
   size = step * GET_MODE_UNIT_BITSIZE (d->vmode);
 
+  bool need_zvbb = false;
+
   switch (size)
     {
     case 16:
       break;
     case 32:
     case 64:
+      if ((TARGET_ZVBB || TARGET_ZVKB) && GET_MODE_UNIT_SIZE (d->vmode) == 1)
+	{
+	  need_zvbb = true;
+	  break;
+	}
+
       /* We will have VEC_PERM_EXPR after rtl expand when invoking
 	 __builtin_bswap.  It will generate about 9 instructions in
 	 loop as below, no matter it is bswap16, bswap32 or bswap64.
@@ -4286,29 +4251,58 @@ shuffle_bswap_pattern (struct expand_vec_perm_d *d)
   if (!known_gt (GET_MODE_NUNITS (d->vmode), 2))
     return false;
 
+  /* Build the element mode we need to use for swapping.  */
+  scalar_mode elmode;
+  if (step == 2)
+    elmode = HImode;
+  else if (step == 4)
+    elmode = SImode;
+  else if (step == 8)
+    elmode = DImode;
+  else
+    gcc_unreachable ();
+
+  machine_mode swap_mode;
+  poly_uint64 swap_mode_nunits;
+  if (!can_div_trunc_p (GET_MODE_NUNITS (d->vmode), step, &swap_mode_nunits))
+    return false;
+
+  if (!get_vector_mode (elmode, swap_mode_nunits).exists (&swap_mode))
+    return false;
+
+  insn_code icode = code_for_pred_v (UNSPEC_VREV8, swap_mode);
+  bool zvbb_supported = icode != CODE_FOR_nothing;
+  if (need_zvbb && !zvbb_supported)
+    return false;
+
   if (d->testing_p)
     return true;
 
-  machine_mode vhi_mode;
-  poly_uint64 vhi_nunits = exact_div (GET_MODE_NUNITS (d->vmode), 2);
-
-  if (!get_vector_mode (HImode, vhi_nunits).exists (&vhi_mode))
-    return false;
+  /* With Zvbb, this is just one instruction.  */
+  if ((TARGET_ZVBB || TARGET_ZVKB)
+      && zvbb_supported)
+    {
+      rtx src = lowpart_subreg (swap_mode, d->op0, d->vmode);
+      rtx dest = lowpart_subreg (swap_mode, d->target, d->vmode);
+      rtx ops[] = {dest, src};
+      emit_vlmax_insn (icode, UNARY_OP, ops);
+      return true;
+    }
 
   /* Step-1: Move op0 to src with VHI mode.  */
-  rtx src = gen_reg_rtx (vhi_mode);
-  emit_move_insn (src, gen_lowpart (vhi_mode, d->op0));
+  rtx src = gen_reg_rtx (swap_mode);
+  emit_move_insn (src, gen_lowpart (swap_mode, d->op0));
 
   /* Step-2: Shift right 8 bits to dest.  */
-  rtx dest = expand_binop (vhi_mode, lshr_optab, src, gen_int_mode (8, Pmode),
+  rtx dest = expand_binop (swap_mode, lshr_optab, src, gen_int_mode (8, Pmode),
 			   NULL_RTX, 0, OPTAB_DIRECT);
 
   /* Step-3: Shift left 8 bits to src.  */
-  src = expand_binop (vhi_mode, ashl_optab, src, gen_int_mode (8, Pmode),
+  src = expand_binop (swap_mode, ashl_optab, src, gen_int_mode (8, Pmode),
 		      NULL_RTX, 0, OPTAB_DIRECT);
 
   /* Step-4: Logic Or dest and src to dest.  */
-  dest = expand_binop (vhi_mode, ior_optab, dest, src,
+  dest = expand_binop (swap_mode, ior_optab, dest, src,
 		       NULL_RTX, 0, OPTAB_DIRECT);
 
   /* Step-5: Move src to target with VQI mode.  */
@@ -4559,7 +4553,11 @@ expand_vec_perm_const_1 (struct expand_vec_perm_d *d)
 	  return false;
 	}
       else
-	return false;
+	{
+	  if (shuffle_extract_patterns (d))
+	    return true;
+	  return false;
+	}
     }
   return false;
 }
@@ -4573,6 +4571,14 @@ expand_vec_perm_const (machine_mode vmode, machine_mode op_mode, rtx target,
   /* RVV doesn't have Mask type pack/unpack instructions and we don't use
      mask to do the iteration loop control.  Just disable it directly.  */
   if (GET_MODE_CLASS (vmode) == MODE_VECTOR_BOOL)
+    return false;
+
+  if (riscv_tuple_mode_p (vmode)
+      || !riscv_vector_mode_p (op_mode)
+      || riscv_tuple_mode_p (op_mode))
+    return false;
+
+  if (!ordered_p (GET_MODE_SIZE (vmode), REGMODE_NATURAL_SIZE (op_mode)))
     return false;
 
   struct expand_vec_perm_d d;
@@ -4594,7 +4600,7 @@ expand_vec_perm_const (machine_mode vmode, machine_mode op_mode, rtx target,
     d.one_vector_p = false;
 
   d.perm.new_vector (sel.encoding (), d.one_vector_p ? 1 : 2,
-		     sel.nelts_per_input ());
+		     GET_MODE_NUNITS (op_mode));
   d.vmode = vmode;
   d.op_mode = op_mode;
   d.target = target;
@@ -5112,8 +5118,8 @@ expand_mask_reduction (rtx *ops, rtx_code code)
   else
     gcc_unreachable ();
 
-  rtx els = gen_label_rtx ();
-  rtx end = gen_label_rtx ();
+  rtx_code_label *els = gen_label_rtx ();
+  rtx_code_label *end = gen_label_rtx ();
 
   riscv_expand_conditional_branch (els, eq_zero ? EQ : NE, tmp, const0_rtx);
   emit_move_insn (dest, const0_rtx);
@@ -5222,8 +5228,8 @@ expand_fold_extract_last (rtx *ops)
   rtx anchor = gen_reg_rtx (Pmode);
   rtx index = gen_reg_rtx (Pmode);
   rtx vect = ops[3];
-  rtx else_label = gen_label_rtx ();
-  rtx end_label = gen_label_rtx ();
+  rtx_code_label *else_label = gen_label_rtx ();
+  rtx_code_label *end_label = gen_label_rtx ();
   rtx len = ops[4];
   machine_mode mode = GET_MODE (vect);
   machine_mode mask_mode = GET_MODE (mask);

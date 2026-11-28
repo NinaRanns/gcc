@@ -559,14 +559,23 @@
 	  offset = XEXP (offset, 0);
 	if (CONST_VECTOR_P (offset))
 	  offset = CONST_VECTOR_ELT (offset, 0);
-	if (!REG_P (addr) || !CONST_INT_P (offset))
+	/* LDS addresses are 32-bit.  */
+	bool ds_p = GET_MODE (addr) == <VnSI>mode;
+	if (!REG_P (addr) || !CONST_INT_P (offset)
+	    || (ds_p && !IN_RANGE (INTVAL (offset), 0, 65535)))
 	  {
-	    addr = force_reg (<VnDI>mode, addr);
+	    addr = force_reg (ds_p ? <VnSI>mode : <VnDI>mode,
+			      XEXP (operands[1], 0));
 	    offset = const0_rtx;
 	  }
-	emit_insn (gen_load<mode>_exec (operands[0], addr, offset,
-					GEN_INT (MEM_ADDR_SPACE (operands[1])),
-					operands[2], operands[3]));
+	if (ds_p)
+	  emit_insn (gen_load<mode>_exec_ds (operands[0], addr, offset,
+					     GEN_INT (MEM_ADDR_SPACE (operands[1])),
+					     operands[2], operands[3]));
+	else
+	  emit_insn (gen_load<mode>_exec (operands[0], addr, offset,
+					  GEN_INT (MEM_ADDR_SPACE (operands[1])),
+					  operands[2], operands[3]));
 	DONE;
       }
   })
@@ -686,8 +695,25 @@
   [&v ,v,i,Pm,U0,e ;flat ,12,*    ,on ] ^
   [^a ,v,i,Pm,U0,e ;flat ,12,cdna2,off] ^
   [&^a,v,i,Pm,U0,e ;flat ,12,cdna2,on ] ^
-  [v  ,v,i,Pl,U0,e ;ds   ,12,*    ,*  ] ds_read%b0\t%0, %1 offset:%2\;s_waitcnt\tlgkmcnt(0)
   })
+
+;; The same for LDS, which has 32-bit addresses.
+
+(define_insn "load<mode>_exec_ds"
+  [(set (match_operand:V_MOV 0 "register_operand"		     "=v")
+	(vec_merge:V_MOV
+	  (unspec:V_MOV [
+	    (plus:<VnSI> (match_operand:<VnSI> 1 "register_operand"  " v")
+			 (match_operand:SI 2 "immediate_operand"     " i"))
+	    (match_operand:SI 3 "immediate_operand"		     "Pl")
+	    (mem:BLK (const_int 0))]
+	    UNSPEC_MASKLOAD)
+	  (match_operand:V_MOV 4 "general_or_unspec_operand"	     "U0")
+	  (match_operand:DI 5 "gcn_exec_operand"		     " e")))]
+  ""
+  "ds_read%b0\t%0, %1 offset:%2\;s_waitcnt\tlgkmcnt(0)"
+  [(set_attr "type" "ds")
+   (set_attr "length" "12")])
 
 ; A SGPR-base load looks like:
 ;   <load> v, Sv
@@ -1091,8 +1117,8 @@
     rtx default_value = operands[1];
     rtx mask = operands[2];
     rtx vect = operands[3];
-    rtx else_label = gen_label_rtx ();
-    rtx end_label = gen_label_rtx ();
+    rtx_code_label *else_label = gen_label_rtx ();
+    rtx_code_label *end_label = gen_label_rtx ();
 
     rtx cond = gen_rtx_EQ (VOIDmode, mask, const0_rtx);
     emit_jump_insn (gen_cbranchdi4 (cond, mask, const0_rtx, else_label));
@@ -2987,7 +3013,7 @@
     DONE;
   })
 
-(define_insn_and_split "one_cmpl<mode>2<exec>"
+(define_insn_and_split "one_cmpl<mode>2"
   [(set (match_operand:V_DI 0 "register_operand"  "=   v")
         (not:V_DI
           (match_operand:V_DI 1 "gcn_alu_operand" "vSvDB")))]
@@ -3001,6 +3027,43 @@
     operands[4] = gcn_operand_part (<VnDI>mode, operands[0], 1);
     operands[5] = gcn_operand_part (<VnDI>mode, operands[1], 0);
     operands[6] = gcn_operand_part (<VnDI>mode, operands[1], 1);
+  }
+  [(set_attr "type" "mult")])
+
+; This can't use the <exec> substitution: define_subst does not apply to the
+; split part of a define_insn_and_split.
+(define_insn_and_split "one_cmpl<mode>2_exec"
+  [(set (match_operand:V_DI 0 "register_operand"		 "=   v")
+	(vec_merge:V_DI
+	  (not:V_DI
+	    (match_operand:V_DI 1 "gcn_alu_operand"		 "vSvDB"))
+	  (match_operand:V_DI 2 "gcn_register_or_unspec_operand" "   U0")
+	  (match_operand:DI 3 "gcn_exec_reg_operand"		 "    e")))]
+  ""
+  "#"
+  "reload_completed"
+  [(const_int 0)]
+  {
+    rtx out_lo = gcn_operand_part (<MODE>mode, operands[0], 0);
+    rtx out_hi = gcn_operand_part (<MODE>mode, operands[0], 1);
+    rtx in_lo = gcn_operand_part (<MODE>mode, operands[1], 0);
+    rtx in_hi = gcn_operand_part (<MODE>mode, operands[1], 1);
+    rtx exec = operands[3];
+
+    rtx old_lo, old_hi;
+    if (GET_CODE (operands[2]) == UNSPEC)
+      {
+	old_lo = old_hi = gcn_gen_undef (<VnSI>mode);
+      }
+    else
+      {
+	old_lo = gcn_operand_part (<MODE>mode, operands[2], 0);
+	old_hi = gcn_operand_part (<MODE>mode, operands[2], 1);
+      }
+
+    emit_insn (gen_one_cmpl<vnsi>2_exec (out_lo, in_lo, old_lo, exec));
+    emit_insn (gen_one_cmpl<vnsi>2_exec (out_hi, in_hi, old_hi, exec));
+    DONE;
   }
   [(set_attr "type" "mult")])
 

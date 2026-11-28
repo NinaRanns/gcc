@@ -5619,7 +5619,7 @@ static GTY(()) rtx s390_tls_symbol;
 static void
 s390_emit_tls_call_insn (rtx result_reg, rtx tls_call)
 {
-  rtx insn;
+  rtx_insn *insn;
 
   if (!flag_pic)
     emit_insn (s390_load_got ());
@@ -6640,7 +6640,8 @@ s390_expand_cmpmem (rtx target, rtx op0, rtx op1, rtx len)
    comparison operator COMPARISON.  Return the emitted jump insn.  */
 
 static rtx_insn *
-s390_emit_ccraw_jump (HOST_WIDE_INT mask, enum rtx_code comparison, rtx label)
+s390_emit_ccraw_jump (HOST_WIDE_INT mask, enum rtx_code comparison,
+		      rtx_code_label *label)
 {
   rtx temp;
 
@@ -6668,9 +6669,9 @@ s390_expand_vec_strlen (rtx target, rtx string, rtx alignment)
   rtx str_addr_base_reg = gen_reg_rtx (Pmode);
   rtx str_idx_reg = gen_reg_rtx (Pmode);
   rtx result_reg = gen_reg_rtx (V16QImode);
-  rtx is_aligned_label = gen_label_rtx ();
-  rtx into_loop_label = NULL_RTX;
-  rtx loop_start_label = gen_label_rtx ();
+  rtx_code_label *is_aligned_label = gen_label_rtx ();
+  rtx_code_label *into_loop_label = nullptr;
+  rtx_code_label *loop_start_label = gen_label_rtx ();
   rtx temp;
   rtx len = gen_reg_rtx (QImode);
   rtx cond;
@@ -6779,10 +6780,10 @@ s390_expand_vec_movstr (rtx result, rtx dst, rtx src)
   rtx loadlen = gen_reg_rtx (SImode);
   rtx gpos_qi = gen_reg_rtx(QImode);
   rtx gpos = gen_reg_rtx (SImode);
-  rtx done_label = gen_label_rtx ();
-  rtx loop_label = gen_label_rtx ();
-  rtx exit_label = gen_label_rtx ();
-  rtx full_label = gen_label_rtx ();
+  rtx_code_label *done_label = gen_label_rtx ();
+  rtx_code_label *loop_label = gen_label_rtx ();
+  rtx_code_label *exit_label = gen_label_rtx ();
+  rtx_code_label *full_label = gen_label_rtx ();
 
   /* Perform a quick check for string ending on the first up to 16
      bytes and exit early if successful.  */
@@ -7318,7 +7319,7 @@ s390_expand_cstoreti4 (rtx dst, rtx cmp, rtx op1, rtx op2)
 				  gen_rtx_VEC_SELECT (DImode, op1, lane0),
 				  gen_rtx_VEC_SELECT (DImode, op2, lane0))));
   rtx ccs_reg = gen_rtx_REG (CCSmode, CC_REGNUM);
-  rtx lab = gen_label_rtx ();
+  rtx_code_label *lab = gen_label_rtx ();
   s390_emit_jump (lab, gen_rtx_NE (VOIDmode, ccs_reg, const0_rtx));
   /* At this point we have that high(op1) == high(op2).  Thus, test the low
      part, now.  For unsigned comparisons
@@ -8299,7 +8300,7 @@ s390_expand_int_spaceship (rtx op0, rtx op1, rtx op2, rtx op3)
 	= force_reg (V2DImode, simplify_gen_subreg (V2DImode, op1, TImode, 0));
       op2
 	= force_reg (V2DImode, simplify_gen_subreg (V2DImode, op2, TImode, 0));
-      rtx lab = gen_label_rtx ();
+      rtx_code_label *lab = gen_label_rtx ();
       rtx ccz = gen_rtx_REG (CCZmode, CC_REGNUM);
       /* Compare high halves for equality.
 	 VEC[L]G op1, op2 sets
@@ -8398,10 +8399,10 @@ s390_expand_fp_spaceship (rtx op0, rtx op1, rtx op2, rtx op3)
   rtx cond_eq = gen_rtx_EQ (mode, cc_reg, const0_rtx);
   rtx cond_gt = gen_rtx_GT (mode, cc_reg, const0_rtx);
   rtx_insn *insn;
-  rtx l_unordered = gen_label_rtx ();
-  rtx l_eq = gen_label_rtx ();
-  rtx l_gt = gen_label_rtx ();
-  rtx l_end = gen_label_rtx ();
+  rtx_code_label *l_unordered = gen_label_rtx ();
+  rtx_code_label *l_eq = gen_label_rtx ();
+  rtx_code_label *l_gt = gen_label_rtx ();
+  rtx_code_label *l_end = gen_label_rtx ();
 
   s390_emit_compare (VOIDmode, LTGT, op1, op2);
   if (!flag_finite_math_only)
@@ -9737,13 +9738,13 @@ static machine_mode constant_modes[] =
 {
   TFmode, FPRX2mode, TImode, TDmode,
   V16QImode, V8HImode, V4SImode, V2DImode, V1TImode,
-  V4SFmode, V2DFmode, V1TFmode,
+  V8HFmode, V4SFmode, V2DFmode, V1TFmode,
   DFmode, DImode, DDmode,
-  V8QImode, V4HImode, V2SImode, V1DImode, V2SFmode, V1DFmode,
+  V8QImode, V4HImode, V2SImode, V1DImode, V4HFmode, V2SFmode, V1DFmode,
   SFmode, SImode, SDmode,
-  V4QImode, V2HImode, V1SImode,  V1SFmode,
+  V4QImode, V2HImode, V1SImode, V2HFmode, V1SFmode,
   HImode, HFmode,
-  V2QImode, V1HImode,
+  V2QImode, V1HImode, V1HFmode,
   QImode,
   V1QImode
 };
@@ -9830,7 +9831,7 @@ s390_end_pool (struct constant_pool *pool, rtx_insn *insn)
 /* Add INSN to the list of insns covered by POOL.  */
 
 static void
-s390_add_pool_insn (struct constant_pool *pool, rtx insn)
+s390_add_pool_insn (struct constant_pool *pool, rtx_insn *insn)
 {
   bitmap_set_bit (pool->insns, INSN_UID (insn));
 }
@@ -9950,7 +9951,7 @@ s390_execute_label (rtx insn)
    the pool to the location of the execute target.  */
 
 static rtx
-s390_find_execute (struct constant_pool *pool, rtx insn)
+s390_find_execute (struct constant_pool *pool, rtx_insn *insn)
 {
   struct constant *c;
 
@@ -10329,7 +10330,7 @@ s390_chunkify_start (void)
 
 	  for (i = 0; i < XVECLEN (vec_pat, diff_p); i++)
 	    {
-	      rtx label = XEXP (XVECEXP (vec_pat, diff_p, i), 0);
+	      rtx_insn *label = label_ref_label (XVECEXP (vec_pat, diff_p, i));
 
 	      if (s390_find_pool (pool_list, label)
 		  != s390_find_pool (pool_list, insn))
@@ -11751,11 +11752,11 @@ s390_initial_elimination_offset (int from, int to)
 /* Emit insn to save fpr REGNUM at offset OFFSET relative
    to register BASE.  Return generated insn.  */
 
-static rtx
+static rtx_insn *
 save_fpr (rtx base, int offset, int regnum)
 {
   rtx addr;
-  rtx insn;
+  rtx_insn *insn;
 
   addr = gen_rtx_MEM (DFmode, plus_constant (Pmode, base, offset));
 
@@ -11782,7 +11783,7 @@ save_fpr (rtx base, int offset, int regnum)
 /* Emit insn to restore fpr REGNUM from offset OFFSET relative
    to register BASE.  Return generated insn.  */
 
-static rtx
+static rtx_insn *
 restore_fpr (rtx base, int offset, int regnum)
 {
   rtx addr;
@@ -11799,7 +11800,8 @@ restore_fpr (rtx base, int offset, int regnum)
 static void
 save_gprs (rtx base, int offset, int first, int last, rtx_insn *before = NULL)
 {
-  rtx addr, insn, note;
+  rtx addr, note;
+  rtx_insn *insn;
   rtx_insn *out_insn;
   int i;
 
@@ -11825,8 +11827,7 @@ save_gprs (rtx base, int offset, int first, int last, rtx_insn *before = NULL)
     }
 
 
-  insn = gen_store_multiple (addr,
-			     gen_rtx_REG (Pmode, first),
+  insn = gen_store_multiple (addr, gen_rtx_REG (Pmode, first),
 			     GEN_INT (last - first + 1));
 
   if (first <= 6 && cfun->stdarg)
@@ -12138,7 +12139,7 @@ make_pass_s390_early_mach (gcc::context *ctxt)
    - push too big immediates to the literal pool and annotate the refs
    - emit frame related notes for stack pointer changes.  */
 
-static rtx
+static rtx_insn *
 s390_prologue_plus_offset (rtx target, rtx reg, rtx offset, bool frame_related_p)
 {
   rtx_insn *insn;
@@ -12318,7 +12319,8 @@ allocate_stack_space (rtx size, HOST_WIDE_INT last_probe_offset,
 void
 s390_emit_prologue (void)
 {
-  rtx insn, addr;
+  rtx_insn *insn;
+  rtx addr;
   rtx temp_reg;
   int i;
   int offset;
@@ -12726,7 +12728,8 @@ s390_emit_epilogue (bool sibcall)
 
   if (cfun_frame_layout.first_restore_gpr != -1)
     {
-      rtx insn, addr;
+      rtx addr;
+      rtx_insn *insn;
       int i;
 
       /* Check for global register and save them
@@ -12793,14 +12796,14 @@ s390_emit_epilogue (bool sibcall)
 	  cfun_frame_layout.save_return_addr_p = true;
 	}
 
-      insn = restore_gprs (frame_pointer,
-			   offset + cfun_frame_layout.gprs_offset
-			   + (cfun_frame_layout.first_restore_gpr
-			      - cfun_frame_layout.first_save_gpr_slot)
-			   * UNITS_PER_WORD,
-			   cfun_frame_layout.first_restore_gpr,
-			   cfun_frame_layout.last_restore_gpr);
-      insn = emit_insn (insn);
+      rtx pat = restore_gprs (frame_pointer,
+			      offset + cfun_frame_layout.gprs_offset
+			      + (cfun_frame_layout.first_restore_gpr
+				 - cfun_frame_layout.first_save_gpr_slot)
+			      * UNITS_PER_WORD,
+			      cfun_frame_layout.first_restore_gpr,
+			      cfun_frame_layout.last_restore_gpr);
+      insn = emit_insn (pat);
       REG_NOTES (insn) = cfa_restores;
       add_reg_note (insn, REG_CFA_DEF_CFA,
 		    plus_constant (Pmode, stack_pointer_rtx,
@@ -13427,6 +13430,7 @@ s390_return_in_memory (const_tree type, const_tree fundecl ATTRIBUTE_UNUSED)
   /* We accept small integral (and similar) types.  */
   if (INTEGRAL_TYPE_P (type)
       || POINTER_TYPE_P (type)
+      || TREE_CODE (type) == NULLPTR_TYPE
       || TREE_CODE (type) == OFFSET_TYPE
       || SCALAR_FLOAT_TYPE_P (type))
     return int_size_in_bytes (type) > 8;
@@ -13473,6 +13477,68 @@ s390_promote_function_mode (const_tree type ATTRIBUTE_UNUSED,
   return mode;
 }
 
+/* Emit a diagnostic for the GCC 17.1 psABI fix for return type
+   NULLPTR_TYPE.  */
+
+static void
+s390_diagnose_nullptr_return (const_tree ret_type)
+{
+  if (!ret_type || TREE_CODE (ret_type) != NULLPTR_TYPE || !warn_psabi)
+    return;
+
+  bool warn_p = false;
+  /* Diagnose function definitions.  */
+  if (currently_expanding_function_start)
+    {
+      /* Since LTO may have promoted a static function to a public one in
+	 order to be referenced across partitions, we cannot make use of
+	 TREE_PUBLIC.  */
+      cgraph_node *node = cgraph_node::get (current_function_decl);
+      if (!node || node->externally_visible || node->address_taken)
+	warn_p = true;
+    }
+  /* Diagnose function call sites.  */
+  else if (currently_expanding_gimple_stmt
+	   && is_a<gcall *> (currently_expanding_gimple_stmt))
+    {
+      /* Diagnose calls whose callee may have been built by an older GCC:
+
+	 - Indirect calls.
+	 - Calls to functions which are only declared.  The definition resides
+	   in a different TU.  For LTO, symbols which are only declared have
+	   externally_visible unset, so rely on DECL_EXTERNAL and on whether
+	   the definition is in another partition instead.
+	 - Calls to functions which are defined in this TU but may be replaced
+	   at link time, e.g., weak functions or, when compiling for a shared
+	   library (-fPIC), public functions with default visibility.
+
+	 Calls to functions which cannot be replaced are not diagnosed since
+	 caller and callee are compiled by the same GCC.  */
+      tree callee = gimple_call_fndecl (currently_expanding_gimple_stmt);
+      cgraph_node *node = callee ? cgraph_node::get (callee) : NULL;
+      if (!node
+	  || (DECL_EXTERNAL (callee) && !node->in_other_partition)
+	  || decl_replaceable_p (callee, true))
+	warn_p = true;
+    }
+
+  /* Functions expand_function_start and expand_call invoke hooks
+     TARGET_FUNCTION_VALUE / TARGET_LIBCALL_VALUE multiple times for a single
+     function definition / call.  Make sure to emit at most one diagnostic.  */
+  static unsigned last_reported_fndecl_uid;
+  if (warn_p
+      && DECL_UID (current_function_decl) != last_reported_fndecl_uid)
+    {
+      last_reported_fndecl_uid = DECL_UID (current_function_decl);
+      const char *url
+	= CHANGES_ROOT_URL "gcc-17/changes.html#s390_return_nullptr_type";
+      inform (input_location,
+	      "the ABI for returning %qT changed %{in GCC 17.1%}; it is "
+	      "now returned in a register instead of in memory",
+	      ret_type, url);
+    }
+}
+
 /* Define where to return a (scalar) value of type RET_TYPE.
    If RET_TYPE is null, define where to return a (scalar)
    value of mode MODE from a libcall.  */
@@ -13483,6 +13549,8 @@ s390_function_and_libcall_value (machine_mode mode,
 				 const_tree fntype_or_decl,
 				 bool outgoing ATTRIBUTE_UNUSED)
 {
+  s390_diagnose_nullptr_return (ret_type);
+
   /* For vector return types it is important to use the RET_TYPE
      argument whenever available since the middle-end might have
      changed the mode to a scalar mode.  */
@@ -13971,7 +14039,7 @@ s390_expand_tbegin (rtx dest, rtx tdb, rtx retry, bool clobber_fprs_p)
       const int CC0 = 1 << 3;
       const int CC1 = 1 << 2;
       const int CC3 = 1 << 0;
-      rtx jump;
+      rtx_insn *jump;
       rtx count = gen_reg_rtx (SImode);
       rtx_code_label *leave_label = gen_label_rtx ();
 
@@ -14126,6 +14194,10 @@ s390_function_profiler (FILE *file, int labelno ATTRIBUTE_UNUSED)
   if (flag_record_mcount)
     {
       fprintf (file, "\t.section __mcount_loc, \"a\",@progbits\n");
+      /* Align the entries to their size: the linker only uses packed
+	 relative relocations (RELR) for them in position independent
+	 output if they are aligned.  */
+      ASM_OUTPUT_ALIGN (file, 3);
       fprintf (file, "\t.quad 1b\n");
       fprintf (file, "\t.previous\n");
     }
@@ -14917,8 +14989,7 @@ static bool
 s390_fix_long_loop_prediction (rtx_insn *insn)
 {
   rtx set = single_set (insn);
-  rtx code_label, label_ref;
-  rtx_insn *uncond_jump;
+  rtx label_ref;
   rtx_insn *cur_insn;
   rtx tmp;
   int distance;
@@ -14945,7 +15016,7 @@ s390_fix_long_loop_prediction (rtx_insn *insn)
 
   gcc_assert (GET_CODE (label_ref) == LABEL_REF);
 
-  code_label = XEXP (label_ref, 0);
+  rtx_insn *code_label = label_ref_label (label_ref);
 
   if (INSN_ADDRESSES (INSN_UID (code_label)) == -1
       || INSN_ADDRESSES (INSN_UID (insn)) == -1
@@ -14960,7 +15031,7 @@ s390_fix_long_loop_prediction (rtx_insn *insn)
       return false;
 
   rtx_code_label *new_label = gen_label_rtx ();
-  uncond_jump = emit_jump_insn_after (
+  rtx_jump_insn *uncond_jump = emit_jump_insn_after (
 		  gen_rtx_SET (pc_rtx,
 			       gen_rtx_LABEL_REF (VOIDmode, code_label)),
 		  insn);
@@ -17325,8 +17396,8 @@ s390_rawmemchr (machine_mode elt_mode, rtx dst, rtx src, rtx pat)
 					   16 / GET_MODE_SIZE (elt_mode)).require();
   rtx lens = gen_reg_rtx (V16QImode);
   rtx pattern = gen_reg_rtx (vec_mode);
-  rtx loop_start = gen_label_rtx ();
-  rtx loop_end = gen_label_rtx ();
+  rtx_code_label *loop_start = gen_label_rtx ();
+  rtx_code_label *loop_end = gen_label_rtx ();
   rtx addr = gen_reg_rtx (Pmode);
   rtx offset = gen_reg_rtx (Pmode);
   rtx loadlen = gen_reg_rtx (SImode);
@@ -17975,6 +18046,10 @@ expand_perm_with_merge (const struct expand_vec_perm_d &d)
       op0 = d.op0;
       op1 = d.op1;
     }
+
+  op0 = force_reg (d.vmode, op0);
+  op1 = force_reg (d.vmode, op1);
+
   if (mergemode != d.vmode)
     {
       target = simplify_gen_subreg (mergemode, target, d.vmode, 0);
@@ -18134,20 +18209,33 @@ expand_perm_reverse_elements (const struct expand_vec_perm_d &d)
   if (d.op0 != d.op1 || !is_reverse_perm_mask (d))
     return false;
 
+  insn_code icode;
+  switch (d.vmode)
+    {
+    case V1TImode:
+    case V1TFmode:
+      if (!d.testing_p)
+	emit_move_insn (d.target, d.op0);
+      return true;
+    case V2DImode: icode = CODE_FOR_eltswapv2di; break;
+    case V4SImode: icode = CODE_FOR_eltswapv4si; break;
+    case V8HImode: icode = CODE_FOR_eltswapv8hi; break;
+    case V16QImode: icode = CODE_FOR_eltswapv16qi; break;
+    case V2DFmode: icode = CODE_FOR_eltswapv2df; break;
+    case V4SFmode: icode = CODE_FOR_eltswapv4sf; break;
+    case V8HFmode: icode = CODE_FOR_eltswapv8hf; break;
+    default: return false;
+    }
+
   if (d.testing_p)
     return true;
 
-  switch (d.vmode)
-    {
-    case V1TImode: emit_move_insn (d.target, d.op0); break;
-    case V2DImode: emit_insn (gen_eltswapv2di (d.target, d.op0)); break;
-    case V4SImode: emit_insn (gen_eltswapv4si (d.target, d.op0)); break;
-    case V8HImode: emit_insn (gen_eltswapv8hi (d.target, d.op0)); break;
-    case V16QImode: emit_insn (gen_eltswapv16qi (d.target, d.op0)); break;
-    case V2DFmode: emit_insn (gen_eltswapv2df (d.target, d.op0)); break;
-    case V4SFmode: emit_insn (gen_eltswapv4sf (d.target, d.op0)); break;
-    default: gcc_unreachable();
-    }
+  class expand_operand ops[2];
+  create_output_operand (&ops[0], d.target, d.vmode);
+  create_input_operand (&ops[1], d.op0, d.vmode);
+  expand_insn (icode, 2, ops);
+  if (!rtx_equal_p (ops[0].value, d.target))
+    emit_move_insn (d.target, ops[0].value);
 
   return true;
 }
@@ -18167,54 +18255,57 @@ expand_perm_as_a_vlbr_vstbr_candidate (const struct expand_vec_perm_d &d)
 	{ 7,  6,  5,  4,  3,  2,  1, 0, 15, 14, 13, 12, 11, 10, 9,  8  },
 	{ 15, 14, 13, 12, 11, 10, 9, 8, 7,  6,  5,  4,  3,  2,  1,  0  } };
 
-  if (!TARGET_VXE2 || d.vmode != V16QImode || d.op0 != d.op1)
+  if (d.vmode != V16QImode || d.op0 != d.op1)
     return false;
 
+  insn_code icode;
+  machine_mode mode;
+
+  /* For halfwords a byte-swap is a rotate by 8 bits (verllh), which does not
+     require VXE2.  */
   if (memcmp (d.perm, perm[0], MAX_VECT_LEN) == 0)
     {
-      if (!d.testing_p)
-	{
-	  rtx target = gen_rtx_SUBREG (V8HImode, d.target, 0);
-	  rtx op0 = gen_rtx_SUBREG (V8HImode, d.op0, 0);
-	  emit_insn (gen_bswapv8hi (target, op0));
-	}
-      return true;
+      mode = V8HImode;
+      icode = CODE_FOR_bswapv8hi;
     }
-
-  if (memcmp (d.perm, perm[1], MAX_VECT_LEN) == 0)
+  /* All remaining operations require VXE2.  */
+  else if (!TARGET_VXE2)
+    return false;
+  else if (memcmp (d.perm, perm[1], MAX_VECT_LEN) == 0)
     {
-      if (!d.testing_p)
-	{
-	  rtx target = gen_rtx_SUBREG (V4SImode, d.target, 0);
-	  rtx op0 = gen_rtx_SUBREG (V4SImode, d.op0, 0);
-	  emit_insn (gen_bswapv4si (target, op0));
-	}
-      return true;
+      mode = V4SImode;
+      icode = CODE_FOR_bswapv4si;
     }
-
-  if (memcmp (d.perm, perm[2], MAX_VECT_LEN) == 0)
+  else if (memcmp (d.perm, perm[2], MAX_VECT_LEN) == 0)
     {
-      if (!d.testing_p)
-	{
-	  rtx target = gen_rtx_SUBREG (V2DImode, d.target, 0);
-	  rtx op0 = gen_rtx_SUBREG (V2DImode, d.op0, 0);
-	  emit_insn (gen_bswapv2di (target, op0));
-	}
-      return true;
+      mode = V2DImode;
+      icode = CODE_FOR_bswapv2di;
     }
-
-  if (memcmp (d.perm, perm[3], MAX_VECT_LEN) == 0)
+  else if (memcmp (d.perm, perm[3], MAX_VECT_LEN) == 0)
     {
-      if (!d.testing_p)
-	{
-	  rtx target = gen_rtx_SUBREG (V1TImode, d.target, 0);
-	  rtx op0 = gen_rtx_SUBREG (V1TImode, d.op0, 0);
-	  emit_insn (gen_bswapv1ti (target, op0));
-	}
-      return true;
+      mode = V1TImode;
+      icode = CODE_FOR_bswapv1ti;
+    }
+  else
+    return false;
+
+  if (!d.testing_p)
+    {
+      rtx target = simplify_gen_subreg (mode, d.target, d.vmode, 0);
+      rtx op0 = simplify_gen_subreg (mode, d.op0, d.vmode, 0);
+      if (op0 == NULL_RTX)
+	op0
+	  = simplify_gen_subreg (mode, force_reg (d.vmode, d.op0), d.vmode, 0);
+
+      class expand_operand ops[2];
+      create_output_operand (&ops[0], target, mode);
+      create_input_operand (&ops[1], op0, mode);
+      expand_insn (icode, 2, ops);
+      if (!rtx_equal_p (ops[0].value, target))
+	emit_move_insn (target, ops[0].value);
     }
 
-  return false;
+  return true;
 }
 
 static bool
@@ -18404,12 +18495,6 @@ s390_bitint_type_info (int n, struct bitint_info *info)
 #define TARGET_ASM_ALIGNED_DI_OP "\t.quad\t"
 #undef  TARGET_ASM_INTEGER
 #define TARGET_ASM_INTEGER s390_assemble_integer
-
-#undef  TARGET_ASM_OPEN_PAREN
-#define TARGET_ASM_OPEN_PAREN ""
-
-#undef  TARGET_ASM_CLOSE_PAREN
-#define TARGET_ASM_CLOSE_PAREN ""
 
 #undef TARGET_OPTION_OVERRIDE
 #define TARGET_OPTION_OVERRIDE s390_option_override

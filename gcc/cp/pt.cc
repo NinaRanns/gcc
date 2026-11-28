@@ -17316,7 +17316,7 @@ tsubst (tree t, tree args, tsubst_flags_t complain, tree in_decl)
       else
 	{
 	  /* We don't have an instantiation yet, so drop the typedef.  */
-	  int quals = cp_type_quals (t);
+	  auto quals = cp_type_quals (t);
 	  t = DECL_ORIGINAL_TYPE (decl);
 	  t = cp_build_qualified_type (t, quals,
 				       complain | tf_ignore_bad_quals);
@@ -17497,11 +17497,9 @@ tsubst (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 
 	    if (code == TEMPLATE_TYPE_PARM)
 	      {
-		int quals;
-
 		gcc_assert (TYPE_P (arg));
 
-		quals = cp_type_quals (arg) | cp_type_quals (t);
+		auto quals = cp_type_quals (arg) | cp_type_quals (t);
 
 		return cp_build_qualified_type
 		  (arg, quals, complain | tf_ignore_bad_quals);
@@ -17594,7 +17592,7 @@ tsubst (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 	/* If we get here, we must have been looking at a parm for a
 	   more deeply nested template.  Make a new version of this
 	   template parameter, but with a lower level.  */
-	int quals;
+	cv_qualifier quals;
 	switch (code)
 	  {
 	  case TEMPLATE_TYPE_PARM:
@@ -20743,6 +20741,32 @@ tsubst_stmt (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 			   OMP_DEPOBJ_CLAUSES (t));
       break;
 
+    case OMP_ALLOCATE:
+      {
+	gcc_assert (flag_openmp);
+
+	tree alloc
+	  = tsubst_expr (OMP_ALLOCATE_ALLOCATOR (t), args, complain, in_decl);
+	tree align
+	  = tsubst_expr (OMP_ALLOCATE_ALIGN (t), args, complain, in_decl);
+	tree vars = copy_list (OMP_ALLOCATE_VARS (t));
+	for (tree node = vars; node != NULL_TREE; node = TREE_CHAIN (node))
+	  {
+	    if (TREE_PURPOSE (node) == error_mark_node)
+	      continue;
+	    /* The var was already substituted, just look up the new node.  */
+	    tree var = lookup_name (DECL_NAME (TREE_PURPOSE (node)),
+				    LOOK_where::BLOCK, LOOK_want::NORMAL);
+	    /* There's a weird edge case where lookup_name returns NULL_TREE,
+	       but only for incorrect code.  Even so, handle NULL_TREE to avoid
+	       segfaulting in those cases.  */
+	    TREE_PURPOSE (node) = var ? var : error_mark_node;
+	    /* Don't copy the attr here, let finish_omp_allocate handle it.  */
+	  }
+	finish_omp_allocate (EXPR_LOCATION (t), vars, alloc, align,
+			     current_scope ());
+	break;
+      }
     case OACC_DATA:
     case OMP_TARGET_DATA:
     case OMP_TARGET:
@@ -22736,6 +22760,25 @@ tsubst_expr (tree t, tree args, tsubst_flags_t complain, tree in_decl)
 		ret = build_x_bswapg_bitreverseg (input_location,
 						  CALL_EXPR_IFN (t), call_args,
 						  complain);
+		if (ret != error_mark_node)
+		  RETURN (ret);
+		break;
+	      }
+
+	    case IFN_CLMUL:
+	      {
+		ret = build_x_clmulg (input_location, call_args, complain);
+		if (ret != error_mark_node)
+		  RETURN (ret);
+		break;
+	      }
+
+	    case IFN_BITCOMPRESS:
+	    case IFN_BITEXPAND:
+	      {
+		ret = build_x_bitcompressg_bitexpandg (input_location,
+						       CALL_EXPR_IFN (t),
+						       call_args, complain);
 		if (ret != error_mark_node)
 		  RETURN (ret);
 		break;
@@ -31248,7 +31291,6 @@ resolve_typename_type (tree type, bool only_current_p)
   tree scope;
   tree name;
   tree decl;
-  int quals;
   tree pushed_scope;
   tree result;
 
@@ -31370,7 +31412,7 @@ resolve_typename_type (tree type, bool only_current_p)
     }
 
   /* Qualify the resulting type.  */
-  quals = cp_type_quals (type);
+  auto quals = cp_type_quals (type);
   if (quals)
     result = cp_build_qualified_type (result, cp_type_quals (result) | quals);
 

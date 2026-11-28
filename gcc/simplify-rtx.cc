@@ -712,13 +712,14 @@ simplify_context::simplify_truncation (machine_mode mode, rtx op,
       rtx shift_op = XEXP (XEXP (op, 0), 1);
       rtx mask_op = XEXP (op, 1);
       unsigned HOST_WIDE_INT shift = UINTVAL (shift_op);
-      unsigned HOST_WIDE_INT mask = UINTVAL (mask_op);
+      unsigned HOST_WIDE_INT mask
+	= UINTVAL (mask_op) & GET_MODE_MASK (op_mode);
 
       if (shift < precision
-	  /* If doing this transform works for an X with all bits set,
-	     it works for any X.  */
-	  && ((GET_MODE_MASK (mode) >> shift) & mask)
-	     == ((GET_MODE_MASK (op_mode) >> shift) & mask)
+	  && HWI_COMPUTABLE_MODE_P (mode)
+	  /* Every bit selected by the mask must be produced by the narrowed
+	     shift, not by bits of X above the truncated mode.  */
+	  && (mask & ~(GET_MODE_MASK (mode) >> shift)) == 0
 	  && (op0 = simplify_gen_unary (TRUNCATE, mode, op0, op_mode))
 	  && (op0 = simplify_gen_binary (LSHIFTRT, mode, op0, shift_op)))
 	{
@@ -2493,28 +2494,39 @@ simplify_context::simplify_associative_operation (rtx_code code,
   return 0;
 }
 
+/* A comparison mask has one bit per outcome for which the comparison
+   holds.  */
+enum comparison_mask
+{
+  CMP_BIT_UN = 1,
+  CMP_BIT_EQ = 2,
+  CMP_BIT_GT = 4,
+  CMP_BIT_LT = 8,
+  CMP_MASK_ORDERED = CMP_BIT_LT | CMP_BIT_GT | CMP_BIT_EQ,
+  CMP_MASK_ALL = CMP_MASK_ORDERED | CMP_BIT_UN
+};
+
 /* If COMPARISON can be treated as an unsigned comparison, return a mask
-   that represents it (8 if it includes <, 4 if it includes > and 2
-   if it includes ==).  Return 0 otherwise.  */
+   that represents it.  Return 0 otherwise.  */
 static int
 unsigned_comparison_to_mask (rtx_code comparison)
 {
   switch (comparison)
     {
     case LTU:
-      return 8;
+      return CMP_BIT_LT;
     case GTU:
-      return 4;
+      return CMP_BIT_GT;
     case EQ:
-      return 2;
+      return CMP_BIT_EQ;
 
     case LEU:
-      return 10;
+      return CMP_BIT_LT | CMP_BIT_EQ;
     case GEU:
-      return 6;
+      return CMP_BIT_GT | CMP_BIT_EQ;
 
     case NE:
-      return 12;
+      return CMP_BIT_LT | CMP_BIT_GT;
 
     default:
       return 0;
@@ -2528,23 +2540,40 @@ mask_to_unsigned_comparison (int mask)
 {
   switch (mask)
     {
-    case 8:
+    case CMP_BIT_LT:
       return LTU;
-    case 4:
+    case CMP_BIT_GT:
       return GTU;
-    case 2:
+    case CMP_BIT_EQ:
       return EQ;
 
-    case 10:
+    case CMP_BIT_LT | CMP_BIT_EQ:
       return LEU;
-    case 6:
+    case CMP_BIT_GT | CMP_BIT_EQ:
       return GEU;
 
-    case 12:
+    case CMP_BIT_LT | CMP_BIT_GT:
       return NE;
 
     default:
       gcc_unreachable ();
+    }
+}
+
+/* Return true if CODE is LTU, GTU, LEU or GEU.  */
+static bool
+unsigned_inequality_p (rtx_code code)
+{
+  switch (code)
+    {
+    case LTU:
+    case GTU:
+    case LEU:
+    case GEU:
+      return true;
+
+    default:
+      return false;
     }
 }
 
@@ -2555,35 +2584,35 @@ comparison_to_mask (enum rtx_code comparison)
   switch (comparison)
     {
     case LT:
-      return 8;
+      return CMP_BIT_LT;
     case GT:
-      return 4;
+      return CMP_BIT_GT;
     case EQ:
-      return 2;
+      return CMP_BIT_EQ;
     case UNORDERED:
-      return 1;
+      return CMP_BIT_UN;
 
     case LTGT:
-      return 12;
+      return CMP_BIT_LT | CMP_BIT_GT;
     case LE:
-      return 10;
+      return CMP_BIT_LT | CMP_BIT_EQ;
     case GE:
-      return 6;
+      return CMP_BIT_GT | CMP_BIT_EQ;
     case UNLT:
-      return 9;
+      return CMP_BIT_UN | CMP_BIT_LT;
     case UNGT:
-      return 5;
+      return CMP_BIT_UN | CMP_BIT_GT;
     case UNEQ:
-      return 3;
+      return CMP_BIT_UN | CMP_BIT_EQ;
 
     case ORDERED:
-      return 14;
+      return CMP_MASK_ORDERED;
     case NE:
-      return 13;
+      return CMP_BIT_UN | CMP_BIT_LT | CMP_BIT_GT;
     case UNLE:
-      return 11;
+      return CMP_BIT_UN | CMP_BIT_LT | CMP_BIT_EQ;
     case UNGE:
-      return 7;
+      return CMP_BIT_UN | CMP_BIT_GT | CMP_BIT_EQ;
 
     default:
       gcc_unreachable ();
@@ -2596,40 +2625,54 @@ mask_to_comparison (int mask)
 {
   switch (mask)
     {
-    case 8:
+    case CMP_BIT_LT:
       return LT;
-    case 4:
+    case CMP_BIT_GT:
       return GT;
-    case 2:
+    case CMP_BIT_EQ:
       return EQ;
-    case 1:
+    case CMP_BIT_UN:
       return UNORDERED;
 
-    case 12:
+    case CMP_BIT_LT | CMP_BIT_GT:
       return LTGT;
-    case 10:
+    case CMP_BIT_LT | CMP_BIT_EQ:
       return LE;
-    case 6:
+    case CMP_BIT_GT | CMP_BIT_EQ:
       return GE;
-    case 9:
+    case CMP_BIT_UN | CMP_BIT_LT:
       return UNLT;
-    case 5:
+    case CMP_BIT_UN | CMP_BIT_GT:
       return UNGT;
-    case 3:
+    case CMP_BIT_UN | CMP_BIT_EQ:
       return UNEQ;
 
-    case 14:
+    case CMP_MASK_ORDERED:
       return ORDERED;
-    case 13:
+    case CMP_BIT_UN | CMP_BIT_LT | CMP_BIT_GT:
       return NE;
-    case 11:
+    case CMP_BIT_UN | CMP_BIT_LT | CMP_BIT_EQ:
       return UNLE;
-    case 7:
+    case CMP_BIT_UN | CMP_BIT_GT | CMP_BIT_EQ:
       return UNGE;
 
     default:
       gcc_unreachable ();
     }
+}
+
+/* Return true if the comparison with mask MASK (see comparison_to_mask)
+   raises an invalid-operation exception for a quiet NaN operand, as LT,
+   GT, LE, GE and LTGT do: they are false for unordered operands and
+   depend on their order.  EQ and ORDERED do not, and neither do the
+   constant results 0 and CMP_MASK_ALL.  */
+
+static bool
+comparison_mask_signals_p (int mask)
+{
+  return ((mask & CMP_BIT_UN) == 0
+	  && (mask & (CMP_BIT_LT | CMP_BIT_GT)) != 0
+	  && mask != CMP_MASK_ORDERED);
 }
 
 /* Canonicalize RES, a scalar const0_rtx/const_true_rtx to the right
@@ -2708,11 +2751,11 @@ simplify_context::simplify_logical_relational_operation (rtx_code code,
 
   /* Assume at first that the comparisons are on integers, and that the
      operands are therefore ordered.  */
-  int all = 14;
+  int all = CMP_MASK_ORDERED;
   int mask0 = unsigned_comparison_to_mask (code0);
   int mask1 = unsigned_comparison_to_mask (code1);
-  bool unsigned_p = (IN_RANGE (mask0 & 12, 4, 8)
-		     || IN_RANGE (mask1 & 12, 4, 8));
+  bool unsigned_p = (unsigned_inequality_p (code0)
+		     || unsigned_inequality_p (code1));
   if (unsigned_p)
     {
       /* We only reach here when comparing integers.  Reject mixtures of signed
@@ -2726,7 +2769,7 @@ simplify_context::simplify_logical_relational_operation (rtx_code code,
 	 results are possible for CC modes, and punt later if we don't get an
 	 always-true or always-false answer.  */
       if (GET_MODE_CLASS (cmp_mode) == MODE_CC || HONOR_NANS (cmp_mode))
-	all = 15;
+	all = CMP_MASK_ALL;
       mask0 = comparison_to_mask (code0) & all;
       mask1 = comparison_to_mask (code1) & all;
     }
@@ -2742,6 +2785,15 @@ simplify_context::simplify_logical_relational_operation (rtx_code code,
   else if (code == XOR)
     mask = mask0 ^ mask1;
   else
+    return 0;
+
+  /* With trapping math, the result must signal for a quiet NaN exactly
+     when OP0 or OP1 does.  Inverting OP0 does not change that.  */
+  if (HONOR_NANS (cmp_mode)
+      && flag_trapping_math
+      && ((comparison_mask_signals_p (comparison_to_mask (code0))
+	   || comparison_mask_signals_p (comparison_to_mask (code1)))
+	  != comparison_mask_signals_p (mask)))
     return 0;
 
   if (mask == all)
@@ -2760,7 +2812,7 @@ simplify_context::simplify_logical_relational_operation (rtx_code code,
       code = mask_to_comparison (mask);
       /* LTGT and NE are arithmetically equivalent for ordered operands,
 	 with NE being the canonical choice.  */
-      if (code == LTGT && all == 14)
+      if (code == LTGT && all == CMP_MASK_ORDERED)
 	code = NE;
     }
 
@@ -3115,6 +3167,43 @@ simplify_rotate_op (rtx op0, rtx op1, machine_mode mode)
 	return gen_rtx_ROTATE (int_mode, XEXP (opright, 0),
 			       XEXP (SUBREG_REG (opleft), 1));
   return NULL_RTX;
+}
+
+/* Try to combine two unsigned comparisons against the same value, OP0 and
+   OP1, joined by CODE (IOR or AND), into one comparison of a UMIN/UMAX:
+
+     (A <=u C) | (B <=u C)  ->  umin (A, B) <=u C
+     (A <=u C) & (B <=u C)  ->  umax (A, B) <=u C
+     (A >u C) | (B >u C)    ->  umax (A, B) >u C
+     (A >u C) & (B >u C)    ->  umin (A, B) >u C
+
+   and likewise for LTU and GEU.
+
+   Return the combined RTX or NULL_RTX otherwise.  */
+
+static rtx
+simplify_unsigned_cmp_minmax (rtx_code code, machine_mode mode,
+			      rtx op0, rtx op1)
+{
+  rtx_code cmp = GET_CODE (op0);
+  if (STORE_FLAG_VALUE != 1
+      || GET_CODE (op1) != cmp
+      || (cmp != LEU && cmp != LTU && cmp != GEU && cmp != GTU)
+      || !SCALAR_INT_MODE_P (mode)
+      || !rtx_equal_p (XEXP (op0, 1), XEXP (op1, 1))
+      || side_effects_p (op0)
+      || side_effects_p (op1))
+    return NULL_RTX;
+
+  machine_mode cmp_mode = GET_MODE (XEXP (op0, 0));
+  if (!SCALAR_INT_MODE_P (cmp_mode) || GET_MODE (XEXP (op1, 0)) != cmp_mode)
+    return NULL_RTX;
+
+  bool less = cmp == LEU || cmp == LTU;
+  rtx_code minmax = (less == (code == IOR)) ? UMIN : UMAX;
+  rtx m = simplify_gen_binary (minmax, cmp_mode,
+			       XEXP (op0, 0), XEXP (op1, 0));
+  return simplify_gen_relational (cmp, mode, cmp_mode, m, XEXP (op0, 1));
 }
 
 /* Returns true if OP0 and OP1 match the pattern (OP (plus (A - 1)) (neg A)),
@@ -3473,12 +3562,16 @@ simplify_context::simplify_binary_operation_1 (rtx_code code,
       break;
 
     case MINUS:
-      /* We can't assume x-x is 0 even with non-IEEE floating point,
-	 but since it is zero except in very strange circumstances, we
-	 will treat it as zero with -ffinite-math-only.  */
+      /* We can't assume x-x is 0 even with non-IEEE floating point.
+	 This is unsafe if x is NaN or Inf, and with FE_DOWNWARD as the
+	 rounding mode x - x may be -0.0.  c.f. PR middle-end/98420.  */
       if (rtx_equal_p (trueop0, trueop1)
 	  && ! side_effects_p (op0)
-	  && (!FLOAT_MODE_P (mode) || !HONOR_NANS (mode)))
+	  && (!FLOAT_MODE_P (mode)
+	      || (!HONOR_NANS (mode)
+		  && !HONOR_INFINITIES (mode)
+		  && (!HONOR_SIGN_DEPENDENT_ROUNDING (mode)
+		      || !HONOR_SIGNED_ZEROS (mode)))))
 	return CONST0_RTX (mode);
 
       /* Change subtraction from zero into negation.  (0 - x) is the
@@ -3822,6 +3915,35 @@ simplify_context::simplify_binary_operation_1 (rtx_code code,
 	  && GET_MODE_CLASS (mode) != MODE_CC)
 	return CONSTM1_RTX (mode);
 
+      if (rtx tem = simplify_unsigned_cmp_minmax (IOR, mode, op0, op1))
+	return tem;
+
+      if (HWI_COMPUTABLE_MODE_P (mode))
+	{
+	  /* When WORD_REGISTER_OPERATIONS is true, we need to know the
+	     nonzero bits in WORD_MODE rather than MODE.  */
+	  scalar_int_mode tmode = as_a <scalar_int_mode> (mode);
+	  if (WORD_REGISTER_OPERATIONS
+	      && GET_MODE_BITSIZE (tmode) < BITS_PER_WORD)
+	    tmode = word_mode;
+
+	  /* Convert (ior (xor A 1) (xor B 1)) to (xor (and A B) 1) when A and B
+	     are both known to be 0 or 1.  */
+	  if (is_a <scalar_int_mode> (mode, &int_mode)
+	      && HWI_COMPUTABLE_MODE_P (int_mode)
+	      && GET_CODE (op0) == XOR
+	      && GET_CODE (op1) == XOR
+	      && XEXP (op0, 1) == CONST1_RTX (mode)
+	      && XEXP (op1, 1) == CONST1_RTX (mode)
+	      && (nonzero_bits (XEXP (op0, 0), tmode) & ~HOST_WIDE_INT_1U) == 0
+	      && (nonzero_bits (XEXP (op1, 0), tmode) & ~HOST_WIDE_INT_1U) == 0)
+	    return simplify_gen_binary (XOR, mode,
+					simplify_gen_binary (AND, mode,
+							     XEXP (op0, 0),
+							     XEXP (op1, 0)),
+					CONST1_RTX (mode));
+	  }
+
       /* IOR of two single bit bitfields extracted from the same object.
 	 Bitfields are represented as an AND based extraction */
       if (GET_CODE (op0) == AND
@@ -3867,7 +3989,8 @@ simplify_context::simplify_binary_operation_1 (rtx_code code,
 	  && XEXP (op0, 1) == CONST1_RTX (mode)
 	  && XEXP (op1, 1) == CONST0_RTX (mode)
 	  /* Verify bit position. */
-	  && CONST_INT_P (XEXP (XEXP (op0, 0), 1)))
+	  && CONST_INT_P (XEXP (XEXP (op0, 0), 1))
+	  && CONST_INT_P (XEXP (XEXP (op1, 0), 1)))
 	{
 	  unsigned HOST_WIDE_INT bitpos1 = INTVAL (XEXP (XEXP (op0, 0), 1));
 	  unsigned HOST_WIDE_INT mask
@@ -4429,6 +4552,36 @@ simplify_context::simplify_binary_operation_1 (rtx_code code,
 	  && GET_MODE_CLASS (mode) != MODE_CC)
 	return CONST0_RTX (mode);
 
+      if (rtx tem = simplify_unsigned_cmp_minmax (AND, mode, op0, op1))
+	return tem;
+
+      /* Convert (and (xor A 1) B) to (and (not A) B) when B is known to be
+	 0 or 1.  Only bit 0 of the XOR matters, and the NOT may be folded
+	 into an and-not instruction.  */
+      if (is_a <scalar_int_mode> (mode, &int_mode)
+	  && HWI_COMPUTABLE_MODE_P (int_mode))
+	for (int i = 0; i < 2; i++)
+	  {
+	    rtx x = i ? op1 : op0;
+	    rtx y = i ? op0 : op1;
+
+	    /* When WORD_REGISTER_OPERATIONS is true, we need to know the
+	       nonzero bits in WORD_MODE rather than MODE.  */
+	    scalar_int_mode tmode = as_a <scalar_int_mode> (int_mode);
+	    if (WORD_REGISTER_OPERATIONS
+		&& GET_MODE_BITSIZE (tmode) < BITS_PER_WORD)
+	      tmode = word_mode;
+
+	    if (GET_CODE (x) == XOR
+		&& XEXP (x, 1) == CONST1_RTX (mode)
+		&& (nonzero_bits (y, tmode) & ~HOST_WIDE_INT_1U) == 0)
+	      return simplify_gen_binary (AND, mode,
+					  simplify_gen_unary (NOT, mode,
+							      XEXP (x, 0),
+							      mode),
+					  y);
+	  }
+
       /* Convert (and (plus (A - 1)) (neg A)) to 0.  */
       if (match_plus_neg_pattern (op0, op1, mode))
 	return CONST0_RTX (mode);
@@ -4794,6 +4947,44 @@ simplify_context::simplify_binary_operation_1 (rtx_code code,
     case ROTATE:
       if (trueop1 == CONST0_RTX (mode))
 	return op0;
+
+      /* Reversing the direction removes a negated count modulo the
+	 precision.  Keep the mask so that the new count is in range even
+	 on targets that do not truncate rotate counts.  */
+      if (is_a <scalar_int_mode> (mode, &int_mode)
+	  && exact_log2 (GET_MODE_PRECISION (int_mode)) >= 0)
+	{
+	  rtx count = op1;
+	  if ((SUBREG_P (count)
+	       && subreg_lowpart_p (count)
+	       && !paradoxical_subreg_p (count))
+	      || GET_CODE (count) == TRUNCATE)
+	    count = XEXP (count, 0);
+
+	  scalar_int_mode count_mode;
+	  if (GET_CODE (count) == AND
+	      && GET_CODE (XEXP (count, 0)) == NEG
+	      && CONST_INT_P (XEXP (count, 1))
+	      && INTVAL (XEXP (count, 1))
+		 == GET_MODE_PRECISION (int_mode) - 1
+	      && is_a <scalar_int_mode> (GET_MODE (count), &inner_mode)
+	      && is_a <scalar_int_mode> (GET_MODE (op1), &count_mode)
+	      && GET_MODE_PRECISION (count_mode)
+		 > exact_log2 (GET_MODE_PRECISION (int_mode))
+	      && GET_MODE_PRECISION (inner_mode)
+		 >= GET_MODE_PRECISION (count_mode))
+	    {
+	      tem = simplify_gen_binary (AND, inner_mode,
+					 XEXP (XEXP (count, 0), 0),
+					 XEXP (count, 1));
+	      if (count != op1)
+		tem = simplify_gen_unary (TRUNCATE, count_mode, tem,
+					  inner_mode);
+	      return simplify_gen_binary (code == ROTATE ? ROTATERT : ROTATE,
+					  mode, op0, tem);
+	    }
+	}
+
       /* Canonicalize rotates by constant amount.  If the condition of
 	 reversing direction is met, then reverse the direction. */
 #if defined(HAVE_rotate) && defined(HAVE_rotatert)
@@ -5138,7 +5329,7 @@ simplify_ashift:
 	return op1;
       /* Simplify x h* 1 to 0.  */
       if (trueop1 == CONST1_RTX (mode)
-	  && !side_effects_p (op1))
+	  && !side_effects_p (op0))
 	return CONST0_RTX (mode);
       /* Simplify UMUL_HIGHPART by power of two as LSHIFRT.  */
       if (CONST_INT_P (trueop1)
@@ -5675,7 +5866,7 @@ simplify_ashift:
 	     (subreg:N/2 OP 0)
 	     (subreg:N/2 OP N/2)) --> OP
 	   i.e. where concatenating the first and second halves of the
-	   same object OP.  */
+	   same object OP, if the target allows accessing OP in MODE.  */
 	{
 	  poly_uint64 offset = 0u;
 	  rtx base0 = get_ref_base_and_offset (trueop0, &offset);
@@ -5686,6 +5877,8 @@ simplify_ashift:
 	      rtx base1 = get_ref_base_and_offset (trueop1, &offset);
 	      if (rtx_equal_p (base0, base1)
 		  && known_eq (offset, GET_MODE_SIZE (op0_mode))
+		  && (!REG_P (base0)
+		      || targetm.modes_tieable_p (GET_MODE (base0), mode))
 		  && !side_effects_p (trueop0)
 		  && !side_effects_p (trueop1))
 		{
@@ -6021,11 +6214,15 @@ simplify_const_binary_operation (enum rtx_code code, machine_mode mode,
 	  /* Don't constant fold this floating point operation if the
 	     result may dependent upon the run-time rounding mode and
 	     flag_rounding_math is set, or if GCC's software emulation
-	     is unable to accurately represent the result.  */
+	     is unable to accurately represent the result. When the
+	     result is known to be exactly zero, rounding may affect
+	     the sign for modes that support signed zeros.  */
 
 	  if ((flag_rounding_math
 	       || (MODE_COMPOSITE_P (mode) && !flag_unsafe_math_optimizations))
-	      && (inexact || !real_identical (&result, &value)))
+	      && (inexact
+		  || !real_identical (&result, &value)
+		  || (real_iszero (&value) && HONOR_SIGNED_ZEROS (mode))))
 	    return NULL_RTX;
 
 	  return const_double_from_real_value (result, mode);
@@ -9282,6 +9479,65 @@ make_test_reg (machine_mode mode)
   return gen_rtx_REG (mode, test_reg_num++);
 }
 
+/* Test reversing rotations with a masked negative count.  */
+
+static void
+test_masked_negative_rotate (machine_mode mode)
+{
+  rtx value = make_test_reg (mode);
+  unsigned int precision = GET_MODE_PRECISION (mode).to_constant ();
+  int count_bits = exact_log2 (precision);
+  static const machine_mode count_modes[] = { QImode, SImode, DImode };
+  static const rtx_code codes[] = { ROTATE, ROTATERT };
+
+  for (auto count_mode : count_modes)
+    {
+      rtx reg = make_test_reg (count_mode);
+      rtx neg = gen_rtx_NEG (count_mode, reg);
+      rtx mask = gen_int_mode (precision - 1, count_mode);
+      rtx count = gen_rtx_AND (count_mode, neg, mask);
+      rtx positive = simplify_gen_binary (AND, count_mode, reg, mask);
+
+      for (auto code : codes)
+	{
+	  rtx_code reverse = code == ROTATE ? ROTATERT : ROTATE;
+	  rtx expected = NULL_RTX;
+	  if (count_bits >= 0
+	      && GET_MODE_PRECISION (count_mode).to_constant () > count_bits)
+	    expected = simplify_gen_binary (reverse, mode, value, positive);
+	  ASSERT_RTX_EQ (expected,
+			 simplify_binary_operation (code, mode, value, count));
+
+	  /* A bare negative count or a narrower mask must not be folded.  */
+	  ASSERT_FALSE (simplify_binary_operation (code, mode, value, neg));
+	  rtx narrow = gen_rtx_AND (count_mode, neg,
+				   gen_int_mode (precision / 2 - 1, count_mode));
+	  ASSERT_FALSE (simplify_binary_operation (code, mode, value, narrow));
+
+	  if (count_mode == QImode)
+	    continue;
+	  expected = NULL_RTX;
+	  if (count_bits >= 0 && GET_MODE_PRECISION (QImode) > count_bits)
+	    expected = simplify_gen_binary
+	      (reverse, mode, value,
+	       simplify_gen_unary (TRUNCATE, QImode, positive, count_mode));
+	  rtx low = gen_rtx_SUBREG (QImode, count,
+				   subreg_lowpart_offset (QImode, count_mode));
+	  ASSERT_RTX_EQ (expected,
+			 simplify_binary_operation (code, mode, value, low));
+	  rtx trunc = gen_rtx_TRUNCATE (QImode, count);
+	  ASSERT_RTX_EQ (expected,
+			 simplify_binary_operation (code, mode, value, trunc));
+	  poly_uint64 offset = subreg_highpart_offset (QImode, count_mode);
+	  if (validate_subreg (QImode, count_mode, count, offset))
+	    {
+	      rtx high = gen_rtx_SUBREG (QImode, count, offset);
+	      ASSERT_FALSE (simplify_binary_operation (code, mode, value, high));
+	    }
+	}
+    }
+}
+
 static void
 test_scalar_int_ops (machine_mode mode)
 {
@@ -9348,6 +9604,8 @@ test_scalar_int_ops (machine_mode mode)
   ASSERT_RTX_EQ (op0, simplify_gen_unary (ZERO_EXTEND, mode, op0, mode));
   ASSERT_RTX_EQ (op0, simplify_gen_unary (SIGN_EXTEND, mode, op0, mode));
   ASSERT_RTX_EQ (op0, lowpart_subreg (mode, op0, mode));
+
+  test_masked_negative_rotate (mode);
 }
 
 /* Verify some simplifications of integer extension/truncation.
@@ -9552,6 +9810,223 @@ test_comparisons (machine_mode mode0, machine_mode mode1, machine_mode mode2)
 	}
 }
 
+/* Return true if comparison CODE holds when its operands compare as
+   OUTCOME, one of CMP_BIT_LT, CMP_BIT_GT, CMP_BIT_EQ and CMP_BIT_UN.  */
+
+static bool
+comparison_holds_p (rtx_code code, int outcome)
+{
+  int mask = unsigned_comparison_to_mask (code);
+  if (mask == 0 || code == NE)
+    mask = comparison_to_mask (code);
+  return mask & outcome;
+}
+
+/* Return true if X is a comparison that raises an invalid-operation
+   exception for a quiet NaN operand.  */
+
+static bool
+comparison_signals_p (rtx x)
+{
+  return (COMPARISON_P (x)
+	  && comparison_mask_signals_p (comparison_to_mask (GET_CODE (x))));
+}
+
+/* Check RES, a simplification of (CODE OP0 OP1) where OP0 and OP1 are
+   comparisons between REG0 and REG1, against the value of (CODE OP0 OP1)
+   for every possible outcome of comparing REG0 and REG1.  CODE is IOR or
+   a comparison of the results of OP0 and OP1.  NANS_P says whether REG0
+   and REG1 can be unordered, TRAPS_P whether the result must signal
+   exactly when OP0 or OP1 does.  */
+
+static void
+check_logical_comparison (rtx res, rtx_code code, machine_mode mode,
+			  rtx op0, rtx op1, rtx reg0, rtx reg1,
+			  bool nans_p, bool traps_p)
+{
+  if (res == NULL_RTX)
+    return;
+
+  ASSERT_TRUE (CONSTANT_P (res)
+	       || (COMPARISON_P (res)
+		   && GET_MODE (res) == mode
+		   && ((XEXP (res, 0) == reg0 && XEXP (res, 1) == reg1)
+		       || (XEXP (res, 0) == reg1 && XEXP (res, 1) == reg0))));
+
+  /* Generic folds of (CODE X X) are allowed to drop a trap.  */
+  if (traps_p && GET_CODE (op0) != GET_CODE (op1))
+    ASSERT_EQ (comparison_signals_p (op0) || comparison_signals_p (op1),
+	       comparison_signals_p (res));
+
+  static const int outcomes[] = {
+    CMP_BIT_LT, CMP_BIT_GT, CMP_BIT_EQ, CMP_BIT_UN
+  };
+  for (int outcome : outcomes)
+    {
+      if (outcome == CMP_BIT_UN && !nans_p)
+	continue;
+
+      rtx val0 = (comparison_holds_p (GET_CODE (op0), outcome)
+		  ? const_true_rtx : const0_rtx);
+      rtx val1 = (comparison_holds_p (GET_CODE (op1), outcome)
+		  ? const_true_rtx : const0_rtx);
+      rtx expected;
+      if (code == IOR)
+	expected = simplify_const_binary_operation (code, mode, val0, val1);
+      else
+	expected = simplify_const_relational_operation (code, mode,
+							 val0, val1);
+
+      rtx folded = res;
+      if (COMPARISON_P (res))
+	{
+	  /* Swapping the operands exchanges < and >.  */
+	  int swapped = outcome;
+	  if (XEXP (res, 0) == reg1 && outcome == CMP_BIT_LT)
+	    swapped = CMP_BIT_GT;
+	  else if (XEXP (res, 0) == reg1 && outcome == CMP_BIT_GT)
+	    swapped = CMP_BIT_LT;
+	  folded = (comparison_holds_p (GET_CODE (res), swapped)
+		    ? const_true_rtx : const0_rtx);
+	}
+      ASSERT_RTX_EQ (expected, folded);
+    }
+}
+
+/* Simplify (CODE (CODE0 REG0 REG1) (CODE1 REG0 REG1)), with all results
+   in SImode.  CODE is IOR or a comparison; the latter combines the inner
+   comparisons through AND, IOR or XOR, inverting the first one for all
+   but NE (for example, (ltu X Y) is (and (not X) Y)).  */
+
+static rtx
+simplify_logical_comparison (rtx_code code, rtx_code code0, rtx_code code1,
+			     rtx reg0, rtx reg1)
+{
+  rtx op0 = gen_rtx_fmt_ee (code0, SImode, reg0, reg1);
+  rtx op1 = gen_rtx_fmt_ee (code1, SImode, reg0, reg1);
+  if (code == IOR)
+    return simplify_binary_operation (code, SImode, op0, op1);
+  return simplify_relational_operation (code, SImode, SImode, op0, op1);
+}
+
+/* Test the simplification of IOR and comparisons of two comparisons
+   between operands of mode OP_MODE against an evaluation of them, for
+   all pairs of comparison codes.  */
+
+static void
+test_logical_comparisons_in_mode (machine_mode op_mode)
+{
+  rtx reg0 = make_test_reg (op_mode);
+  rtx reg1 = (GET_MODE_CLASS (op_mode) == MODE_CC
+	      ? const0_rtx : make_test_reg (op_mode));
+
+  static const rtx_code codes[] = {
+    EQ, NE, LT, LE, GT, GE, LTGT, ORDERED,
+    UNORDERED, UNEQ, UNLT, UNLE, UNGT, UNGE
+  };
+  static const rtx_code outer_codes[] = { IOR, EQ, NE, LTU, LEU, GTU, GEU };
+
+  bool nans_p = (GET_MODE_CLASS (op_mode) == MODE_CC
+		 || HONOR_NANS (op_mode));
+  bool traps_p = HONOR_NANS (op_mode) && flag_trapping_math;
+
+  for (auto code0 : codes)
+    for (auto code1 : codes)
+      for (auto code : outer_codes)
+	{
+	  rtx res = simplify_logical_comparison (code, code0, code1,
+						 reg0, reg1);
+	  check_logical_comparison (res, code, SImode,
+				    gen_rtx_fmt_ee (code0, SImode, reg0, reg1),
+				    gen_rtx_fmt_ee (code1, SImode, reg0, reg1),
+				    reg0, reg1, nans_p, traps_p);
+	  /* Only a constant result can be expressed for a CC mode, other
+	     than by the generic (ior X X) -> X.  */
+	  if (GET_MODE_CLASS (op_mode) == MODE_CC
+	      && code == IOR
+	      && code0 != code1)
+	    ASSERT_FALSE (res && COMPARISON_P (res));
+	}
+}
+
+/* Return the code of simplify_logical_comparison's result, or UNKNOWN
+   if there is none.  A constant result has code CONST_INT.  */
+
+static rtx_code
+logical_comparison_code (rtx_code code, rtx_code code0, rtx_code code1,
+			 rtx reg0, rtx reg1)
+{
+  rtx res = simplify_logical_comparison (code, code0, code1, reg0, reg1);
+  return res ? GET_CODE (res) : UNKNOWN;
+}
+
+/* Test combinations of CC-mode, integer and floating-point comparisons,
+   the latter under the various floating-point options.  */
+
+static void
+test_logical_comparisons ()
+{
+  int saved_trapping_math = flag_trapping_math;
+  int saved_finite_math_only = flag_finite_math_only;
+
+  test_logical_comparisons_in_mode (CCmode);
+
+  for (int finite = 0; finite <= 1; ++finite)
+    for (int trapping = 0; trapping <= 1; ++trapping)
+      {
+	flag_finite_math_only = finite;
+	flag_trapping_math = trapping;
+	test_logical_comparisons_in_mode (SImode);
+	test_logical_comparisons_in_mode (DFmode);
+      }
+
+  rtx a = make_test_reg (DFmode);
+  rtx b = make_test_reg (DFmode);
+  rtx cc = make_test_reg (CCmode);
+
+  /* All outcomes are possible for a CC mode: x < 0 || x >= 0 is not
+     always true.  */
+  ASSERT_EQ (logical_comparison_code (IOR, LT, GE, cc, const0_rtx),
+	     UNKNOWN);
+  ASSERT_EQ (logical_comparison_code (IOR, EQ, NE, cc, const0_rtx),
+	     CONST_INT);
+
+  if (MODE_HAS_NANS (DFmode))
+    {
+      flag_finite_math_only = 0;
+      flag_trapping_math = 1;
+      /* These would add a trap: ORDERED & NE -> LTGT, ORDERED & UNLT -> LT.  */
+      ASSERT_EQ (logical_comparison_code (LTU, UNORDERED, NE, a, b), UNKNOWN);
+      ASSERT_EQ (logical_comparison_code (LTU, UNORDERED, UNLT, a, b),
+		 UNKNOWN);
+      /* These would drop one: UNLT | GT -> NE, LT ^ LE -> EQ,
+	 !UNGE & GT -> false.  */
+      ASSERT_EQ (logical_comparison_code (IOR, UNLT, GT, a, b), UNKNOWN);
+      ASSERT_EQ (logical_comparison_code (NE, LT, LE, a, b), UNKNOWN);
+      ASSERT_EQ (logical_comparison_code (LTU, UNGE, GT, a, b), UNKNOWN);
+      /* These do not.  */
+      ASSERT_EQ (logical_comparison_code (IOR, LT, GT, a, b), LTGT);
+      ASSERT_EQ (logical_comparison_code (IOR, LT, EQ, a, b), LE);
+      ASSERT_EQ (logical_comparison_code (IOR, UNORDERED, EQ, a, b), UNEQ);
+      ASSERT_EQ (logical_comparison_code (LTU, UNLT, UNLE, a, b), EQ);
+      ASSERT_EQ (logical_comparison_code (LTU, LT, GE, a, b), GE);
+
+      flag_trapping_math = 0;
+      ASSERT_EQ (logical_comparison_code (LTU, UNORDERED, NE, a, b), LTGT);
+      ASSERT_EQ (logical_comparison_code (LTU, UNORDERED, UNLT, a, b), LT);
+      ASSERT_EQ (logical_comparison_code (IOR, UNLT, GT, a, b), NE);
+      ASSERT_EQ (logical_comparison_code (NE, LT, LE, a, b), EQ);
+      ASSERT_EQ (logical_comparison_code (LTU, UNGE, GT, a, b), CONST_INT);
+    }
+
+  flag_finite_math_only = 1;
+  flag_trapping_math = 1;
+  ASSERT_EQ (logical_comparison_code (IOR, LT, GT, a, b), NE);
+  ASSERT_EQ (logical_comparison_code (IOR, LT, GE, a, b), CONST_INT);
+
+  flag_trapping_math = saved_trapping_math;
+  flag_finite_math_only = saved_finite_math_only;
+}
 
 /* Verify some simplifications involving scalar expressions.  */
 
@@ -9578,6 +10053,7 @@ test_scalar_ops ()
   test_scalar_int_ext_ops2 (DImode, SImode, HImode);
 
   test_comparisons (QImode, HImode, SImode);
+  test_logical_comparisons ();
 }
 
 /* Test vector simplifications involving VEC_DUPLICATE in which the

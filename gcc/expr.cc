@@ -105,8 +105,8 @@ static rtx do_store_flag (const_sepops, rtx, machine_mode);
 #ifdef PUSH_ROUNDING
 static void emit_single_push_insn (machine_mode, rtx, tree);
 #endif
-static void do_tablejump (rtx, machine_mode, rtx, rtx, rtx,
-			  profile_probability);
+static void do_tablejump (rtx, machine_mode, rtx, rtx_code_label *,
+			  rtx_code_label *, profile_probability);
 static rtx const_vector_from_tree (tree);
 static tree tree_expr_size (const_tree);
 static void convert_mode_scalar (rtx, rtx, int);
@@ -7107,8 +7107,7 @@ count_type_elements (const_tree type, bool for_ctor_p)
 	      m = count_type_elements (TREE_TYPE (f), false);
 	      /* If the field doesn't span the whole union, add an extra
 		 scalar for the rest.  */
-	      if (simple_cst_equal (TYPE_SIZE (TREE_TYPE (f)),
-				    TYPE_SIZE (type)) != 1)
+	      if (simple_cst_equal (DECL_SIZE (f), TYPE_SIZE (type)) != 1)
 		m++;
 	      if (n < m)
 		n = m;
@@ -7295,23 +7294,45 @@ categorize_ctor_elements_1 (const_tree ctor, HOST_WIDE_INT *p_nz_elts,
 	}
     }
 
-  if (!p_complete->sparse && !complete_ctor_at_level_p (TREE_TYPE (ctor),
-						num_fields, elt_type))
+  if (!p_complete->sparse
+      && !complete_ctor_at_level_p (TREE_TYPE (ctor),
+				    num_fields, elt_type))
     p_complete->sparse = true;
   else if (TREE_CODE (TREE_TYPE (ctor)) == UNION_TYPE
 	   || TREE_CODE (TREE_TYPE (ctor)) == QUAL_UNION_TYPE)
     {
+      tree member = NULL_TREE;
+      if (num_fields)
+	{
+	  member = CONSTRUCTOR_ELT (ctor, 0)->index;
+	  if (!member)
+	    {
+	      for (member = TYPE_FIELDS (TREE_TYPE (ctor)); member;
+		   member = DECL_CHAIN (member))
+		if (TREE_CODE (member) == FIELD_DECL)
+		  break;
+	    }
+	  if (member
+	      && DECL_BIT_FIELD (member)
+	      && !p_complete->sparse
+	      && flag_zero_init_padding_bits >= ZERO_INIT_PADDING_BITS_UNIONS
+	      && simple_cst_equal (TYPE_SIZE (TREE_TYPE (ctor)),
+				   DECL_SIZE (member)) != 1)
+	    p_complete->sparse = true;
+	}
       if (!p_complete->sparse
 	  && CONSTRUCTOR_ZERO_PADDING_BITS (ctor)
 	  && (num_fields
 	      ? simple_cst_equal (TYPE_SIZE (TREE_TYPE (ctor)),
-				  TYPE_SIZE (elt_type)) != 1
+				  member ? DECL_SIZE (member)
+				  : TYPE_SIZE (elt_type)) != 1
 	      : type_has_padding_at_level_p (TREE_TYPE (ctor))))
 	p_complete->sparse = true;
       else if (!p_complete->sparse && !p_complete->padded_union
 	       && (num_fields
 		   ? simple_cst_equal (TYPE_SIZE (TREE_TYPE (ctor)),
-				       TYPE_SIZE (elt_type)) != 1
+				       member ? DECL_SIZE (member)
+				       : TYPE_SIZE (elt_type)) != 1
 		   : type_has_padding_at_level_p (TREE_TYPE (ctor))))
 	p_complete->padded_union = true;
     }
@@ -7551,6 +7572,7 @@ store_constructor (tree exp, rtx target, int cleared, poly_int64 size,
 {
   tree type = TREE_TYPE (exp);
   HOST_WIDE_INT exp_size = int_size_in_bytes (type);
+  gcc_assert (known_ge (size, 0));
   poly_int64 bitregion_end = known_gt (size, 0) ? size * BITS_PER_UNIT - 1 : 0;
 
   switch (TREE_CODE (type))
@@ -7595,9 +7617,8 @@ store_constructor (tree exp, rtx target, int cleared, poly_int64 size,
 	   the whole structure first.  Don't do this if TARGET is a
 	   register whose mode size isn't equal to SIZE since
 	   clear_storage can't handle this case.  */
-	else if (known_size_p (size)
-		 && (((int) CONSTRUCTOR_NELTS (exp) != fields_length (type))
-		     || mostly_zeros_p (exp))
+	else if ((((int) CONSTRUCTOR_NELTS (exp) != fields_length (type))
+		  || mostly_zeros_p (exp))
 		 && (!REG_P (target)
 		     || known_eq (GET_MODE_SIZE (GET_MODE (target)), size)))
 	  {
@@ -9581,7 +9602,8 @@ expand_constructor (tree exp, rtx target, enum expand_modifier modifier,
       target = assign_temp (type, TREE_ADDRESSABLE (exp), 1);
     }
 
-  store_constructor (exp, target, 0, int_expr_size (exp), false);
+  store_constructor (exp, target, 0, tree_to_poly_int64 (size_in_bytes (type)),
+		     false);
   return target;
 }
 
@@ -14226,8 +14248,8 @@ do_store_flag (const_sepops ops, rtx target, machine_mode mode)
    label.  */
 bool
 try_casesi (tree index_type, tree index_expr, tree minval, tree range,
-	    rtx table_label, rtx default_label, rtx fallback_label,
-            profile_probability default_probability)
+	    rtx_code_label *table_label, rtx_code_label *default_label,
+	    rtx_insn *fallback_label, profile_probability default_probability)
 {
   class expand_operand ops[5];
   scalar_int_mode index_mode = SImode;
@@ -14296,8 +14318,9 @@ try_casesi (tree index_type, tree index_expr, tree minval, tree range,
    the default label.  */
 
 static void
-do_tablejump (rtx index, machine_mode mode, rtx range, rtx table_label,
-	      rtx default_label, profile_probability default_probability)
+do_tablejump (rtx index, machine_mode mode, rtx range,
+	      rtx_code_label *table_label, rtx_code_label *default_label,
+	      profile_probability default_probability)
 {
   rtx temp, vector;
 
@@ -14375,7 +14398,7 @@ do_tablejump (rtx index, machine_mode mode, rtx range, rtx table_label,
 
 bool
 try_tablejump (tree index_type, tree index_expr, tree minval, tree range,
-	       rtx table_label, rtx default_label,
+	       rtx_code_label *table_label, rtx_code_label *default_label,
 	       profile_probability default_probability)
 {
   rtx index;
@@ -14711,7 +14734,8 @@ generate_reversed_crc_table (unsigned HOST_WIDE_INT polynom,
 
    First, using POLYNOMIAL's value generates CRC table of 256 elements,
    then generates the assembly for the following code,
-   where crc_bit_size and data_bit_size may be 8, 16, 32, 64, depending on CRC:
+   where crc_bit_size may be 8, 16, 32, 64 and data_bit_size multiple of 8,
+   depending on CRC:
 
      for (int i = 0; i < data_bit_size / 8; i++)
        crc = (crc << 8) ^ crc_table[(crc >> (crc_bit_size - 8))
@@ -14725,11 +14749,12 @@ generate_reversed_crc_table (unsigned HOST_WIDE_INT polynom,
 static void
 calculate_table_based_CRC (rtx *crc, const rtx &input_data,
 			   const rtx &polynomial,
-			   machine_mode data_mode)
+			   unsigned short data_bit_size)
 {
   machine_mode mode = GET_MODE (*crc);
   unsigned short crc_bit_size = GET_MODE_BITSIZE (mode).to_constant ();
-  unsigned short data_size = GET_MODE_SIZE (data_mode).to_constant ();
+  gcc_assert (data_bit_size % 8 == 0);
+  unsigned short data_size = data_bit_size / 8;
   rtx tab = generate_crc_table (UINTVAL (polynomial), crc_bit_size);
 
   for (unsigned short i = 0; i < data_size; i++)
@@ -14739,7 +14764,7 @@ calculate_table_based_CRC (rtx *crc, const rtx &input_data,
       rtx op1 = expand_shift (RSHIFT_EXPR, mode, *crc, crc_bit_size - 8,
 			      NULL_RTX, 1);
 
-      /* data >> (8 * (GET_MODE_SIZE (data_mode).to_constant () - i - 1)).  */
+      /* data >> (8 * (data_size - i - 1)).  */
       unsigned range_8 = 8 * (data_size - i - 1);
       /* CRC's mode is always at least as wide as INPUT_DATA.  Convert
 	 INPUT_DATA into CRC's mode.  */
@@ -14747,8 +14772,7 @@ calculate_table_based_CRC (rtx *crc, const rtx &input_data,
       convert_move (data, input_data, 1);
       data = expand_shift (RSHIFT_EXPR, mode, data, range_8, NULL_RTX, 1);
 
-      /* data >> (8 * (GET_MODE_SIZE (mode)
-					.to_constant () - i - 1)) & 0xFF.  */
+      /* data >> (8 * (data_size - i - 1)) & 0xFF.  */
       rtx data_final = expand_and (mode, data,
 				   gen_int_mode (255, mode), NULL_RTX);
 
@@ -14796,11 +14820,12 @@ calculate_table_based_CRC (rtx *crc, const rtx &input_data,
 static void
 calculate_table_based_reversed_CRC (rtx *crc, const rtx &input_data,
 				    const rtx &polynomial,
-				    machine_mode data_mode)
+				    unsigned short data_bit_size)
 {
   machine_mode mode = GET_MODE (*crc);
   unsigned short crc_bit_size = GET_MODE_BITSIZE (mode).to_constant ();
-  unsigned short data_size = GET_MODE_SIZE (data_mode).to_constant ();
+  gcc_assert (data_bit_size % 8 == 0);
+  unsigned short data_size = data_bit_size / 8;
   rtx tab = generate_reversed_crc_table (UINTVAL (polynomial), crc_bit_size);
 
   /* CRC's mode is always at least as wide as INPUT_DATA.  Convert
@@ -14855,7 +14880,7 @@ calculate_table_based_reversed_CRC (rtx *crc, const rtx &input_data,
 
    CRC is OP1, data is OP2 and the polynomial is OP3.
    This must generate a CRC table and an assembly for the following code,
-   where crc_bit_size and data_bit_size may be 8, 16, 32, 64:
+   where crc_bit_size may be 8, 16, 32, 64 and data_bit_size multiple of 8:
    uint_crc_bit_size_t
    crc_crc_bit_size (uint_crc_bit_size_t crc_init,
 		     uint_data_bit_size_t data, size_t size)
@@ -14870,14 +14895,14 @@ calculate_table_based_reversed_CRC (rtx *crc, const rtx &input_data,
 
 void
 expand_crc_table_based (rtx op0, rtx op1, rtx op2, rtx op3,
-			machine_mode data_mode)
+			unsigned short data_bit_size)
 {
   gcc_assert (!CONST_INT_P (op0));
   gcc_assert (CONST_INT_P (op3));
   machine_mode crc_mode = GET_MODE (op0);
   rtx crc = gen_reg_rtx (crc_mode);
   convert_move (crc, op1, 0);
-  calculate_table_based_CRC (&crc, op2, op3, data_mode);
+  calculate_table_based_CRC (&crc, op2, op3, data_bit_size);
   convert_move (op0, crc, 0);
 }
 
@@ -14886,7 +14911,7 @@ expand_crc_table_based (rtx op0, rtx op1, rtx op2, rtx op3,
 
    CRC is OP1, data is OP2 and the polynomial is OP3.
    This generates a reversed CRC table and assembly for the following code,
-   where crc_bit_size and data_bit_size may be 8, 16, 32, 64:
+   where crc_bit_size may be 8, 16, 32, 64 and data_bit_size multiple of 8:
    uint_crc_bit_size_t
    crc_crc_bit_size (uint_crc_bit_size_t crc_init,
 		     uint_data_bit_size_t data)
@@ -14902,13 +14927,13 @@ expand_crc_table_based (rtx op0, rtx op1, rtx op2, rtx op3,
 
 void
 expand_reversed_crc_table_based (rtx op0, rtx op1, rtx op2, rtx op3,
-				 machine_mode data_mode)
+				 unsigned short data_bit_size)
 {
   gcc_assert (!CONST_INT_P (op0));
   gcc_assert (CONST_INT_P (op3));
   machine_mode crc_mode = GET_MODE (op0);
   rtx crc = gen_reg_rtx (crc_mode);
   convert_move (crc, op1, 0);
-  calculate_table_based_reversed_CRC (&crc, op2, op3, data_mode);
+  calculate_table_based_reversed_CRC (&crc, op2, op3, data_bit_size);
   convert_move (op0, crc, 0);
 }

@@ -1284,11 +1284,19 @@ gimplify_bind_expr (tree *expr_p, gimple_seq *pre_p)
 	      && DECL_CONTEXT (t) == current_function_decl
 	      && TREE_USED (t)
 	      && (attr = lookup_attribute ("omp allocate", DECL_ATTRIBUTES (t)))
-		 != NULL_TREE)
+		 != NULL_TREE
+	      /* In C++, bad attributes are marked instead of removed.  */
+	      && TREE_PURPOSE (TREE_VALUE (attr)) != error_mark_node)
 	    {
 	      gcc_assert (!DECL_HAS_VALUE_EXPR_P (t));
 	      tree alloc = TREE_PURPOSE (TREE_VALUE (attr));
 	      tree align = TREE_VALUE (TREE_VALUE (attr));
+	      /* The C++ front end smuggles a location through the chain field,
+		 this conflicts with Fortran handling, clear it.  */
+	      if (TREE_CHAIN (TREE_VALUE (attr)) != NULL_TREE
+		  && TREE_CODE (TREE_CHAIN (TREE_VALUE (attr))) == NOP_EXPR)
+		TREE_CHAIN (TREE_VALUE (attr)) = NULL_TREE;
+
 	      /* Allocate directives that appear in a target region must specify
 		 an allocator clause unless a requires directive with the
 		 dynamic_allocators clause is present in the same compilation
@@ -3153,12 +3161,19 @@ canonicalize_component_ref (tree *expr_p)
 #ifdef ENABLE_TYPES_CHECKING
       tree old_type = TREE_TYPE (expr);
 #endif
-      int type_quals;
+      auto type_quals = TYPE_QUALS (type);
+      gcc_checking_assert (/* Fields should lack address space
+			      qualification.  */
+			   ADDR_SPACE_GENERIC_P (type_quals.addr_space ()));
 
       /* We need to preserve qualifiers and propagate them from
 	 operand 0.  */
-      type_quals = TYPE_QUALS (type)
-	| TYPE_QUALS (TREE_TYPE (TREE_OPERAND (expr, 0)));
+      addr_space_t op_as;
+      cv_qualifier op_cv;
+      std::tie (op_cv, op_as)
+	= TYPE_QUALS (TREE_TYPE (TREE_OPERAND (expr, 0))).split ();
+      type_quals |= op_cv;
+      type_quals.set_as (op_as);
       if (TYPE_QUALS (type) != type_quals)
 	type = build_qualified_type (TYPE_MAIN_VARIANT (type), type_quals);
 
@@ -9273,10 +9288,7 @@ omp_notice_variable (struct gimplify_omp_ctx *ctx, tree decl, bool in_code)
 		    gdmk = GDMK_SCALAR_TARGET;
 		  else if (lang_hooks.decls.omp_scalar_p (decl, false))
 		    gdmk = GDMK_SCALAR;
-		  else if (TREE_CODE (TREE_TYPE (decl)) == POINTER_TYPE
-			   || (TREE_CODE (TREE_TYPE (decl)) == REFERENCE_TYPE
-			       && (TREE_CODE (TREE_TYPE (TREE_TYPE (decl)))
-				   == POINTER_TYPE)))
+		  else if (lang_hooks.decls.omp_pointer_p (decl))
 		    gdmk = GDMK_POINTER;
 		  else
 		    gdmk = GDMK_AGGREGATE;
@@ -18790,6 +18802,12 @@ computable_teams_clause (tree *tp, int *walk_subtrees, void *)
 static void
 optimize_target_teams (tree target, gimple_seq *pre_p)
 {
+  /* If the NUM_TEAMS clause is on TARGET, assume that the front end already
+     took care of the target-consistent clauses.  Note that user code cannot
+     specify 'num_teams' on 'target', only on 'teams'.  */
+  if (omp_find_clause (OMP_TARGET_CLAUSES (target), OMP_CLAUSE_NUM_TEAMS))
+    return;
+
   tree body = OMP_BODY (target);
   tree teams = walk_tree (&body, find_omp_teams, NULL, NULL);
   tree num_teams_lower = NULL_TREE;

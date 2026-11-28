@@ -1208,6 +1208,11 @@ if_convertible_stmt_p (gimple *stmt, vec<data_reference_p> refs)
 	if (gimple_call_builtin_p (stmt, BUILT_IN_PREFETCH))
 	  return true;
 
+	/* A CLZ or CTZ call is made defined for a zero argument when it is
+	   executed unconditionally.  */
+	if (gimple_needing_rewrite_undefined (stmt))
+	  need_to_rewrite_undefined = true;
+
 	/* There are some IFN_s that are used to replace builtins but have the
 	   same semantics.  Even if MASK_CALL cannot handle them vectorable_call
 	   will insert the proper selection, so do not block conversion.  */
@@ -2213,7 +2218,6 @@ factor_out_operators (tree *res, gimple_stmt_iterator *gsi,
 		      tree *arg0, tree *arg1, gphi *phi)
 {
   gimple_match_op arg0_op, arg1_op;
-  bool repeated = false;
 
 again:
   if (TREE_CODE (*arg0) != SSA_NAME || TREE_CODE (*arg1) != SSA_NAME)
@@ -2224,9 +2228,7 @@ again:
 
   /* If either args have > 1 use, then this transformation actually
      increases the number of expressions evaluated at runtime.  */
-  if (repeated
-      ? (!has_zero_uses (*arg0) || !has_zero_uses (*arg1))
-      : (!has_single_use (*arg0) || !has_single_use (*arg1)))
+  if (!has_single_use (*arg0) || !has_single_use (*arg1))
     return;
 
   gimple *arg0_def_stmt = SSA_NAME_DEF_STMT (*arg0);
@@ -2314,7 +2316,6 @@ again:
   SET_PHI_ARG_DEF (phi, 1, new_arg1);
   update_stmt (phi);
 
-  repeated = true;
   goto again;
 }
 
@@ -3054,7 +3055,8 @@ predicate_statements (loop_p loop)
 	{
 	  gimple *stmt = gsi_stmt (gsi);
 	  if (!is_gimple_assign (stmt)
-	      && !gimple_call_builtin_p (stmt))
+	      && !gimple_call_builtin_p (stmt)
+	      && !gimple_needing_rewrite_undefined (stmt))
 	    ;
 	  else if (is_false_predicate (cond)
 		   && gimple_vdef (stmt))
@@ -4039,11 +4041,13 @@ bitfields_to_lower_p (class loop *loop,
 	      if (dump_file && (dump_flags & TDF_DETAILS))
 		print_gimple_stmt (dump_file, stmt, 0, TDF_SLIM);
 
-	      if (TREE_THIS_VOLATILE (op))
+	      if (TREE_THIS_VOLATILE (op)
+		  || reverse_storage_order_for_component_p (op))
 		{
 		  if (dump_file && (dump_flags & TDF_DETAILS))
 		    fprintf (dump_file, "\t Bitfield NO OK to lower,"
-					" the access is volatile.\n");
+					" the access is volatile or"
+					" has reverse storage-order.\n");
 		  return false;
 		}
 

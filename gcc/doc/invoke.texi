@@ -392,7 +392,7 @@ Objective-C and Objective-C++ Dialects}.
 -Wdangling-else  -Wdangling-pointer  -Wdangling-pointer=@var{n}
 -Wdate-time
 -Wno-deprecated  -Wno-deprecated-declarations  -Wno-designated-init
--Wno-deprecated-openmp
+-Wdeprecated-octal-literal -Wno-deprecated-openmp
 -Wdisabled-optimization
 -Wno-discarded-array-qualifiers  -Wno-discarded-qualifiers
 -Wno-div-by-zero  -Wdouble-promotion
@@ -616,6 +616,7 @@ Objective-C and Objective-C++ Dialects}.
 -fdata-sections  -fdce  -fdelayed-branch
 -fdelete-null-pointer-checks  -fdep-fusion  -fdevirtualize
 -fdevirtualize-speculatively  -fdevirtualize-at-ltrans  -fdse
+-fduplicate-switch-dispatch
 -fearly-inlining  -fexcess-precision=@var{style}
 -fexpensive-optimizations  -fext-dce
 -ffast-math  -ffat-lto-objects  -ffinite-loops
@@ -921,7 +922,7 @@ Objective-C and Objective-C++ Dialects}.
 
 @emph{AMD GCN Options} (@ref{AMD GCN Options})
 @gccoptlist{-march=@var{gpu}  -mtune=@var{gpu}
--mgang-private-size=@var{bytes}
+-mgang-private-size=@var{bytes}  -mmin-waves-per-cu=@var{n}
 -msram-ecc=@r{[}on@r{|}off@r{|}any@r{]}
 -mxnack=@r{[}on@r{|}off@r{|}any@r{]}
 -Wopenacc-dims}
@@ -1341,6 +1342,7 @@ See RS/6000 and PowerPC Options.
 -msave-restore  -mno-shorten-memrefs
 -mstrict-align  -mscalar-strict-align  -mno-vector-strict-align
 -mzilsd-word-align  -mzilsd-strict-align
+-mfix-sifive-mal-9174  -mfix-sifive-mal-9191
 -mcmodel=medlow  -mcmodel=medany  -mcmodel=large
 -mexplicit-relocs  -mrelax  -mriscv-attribute
 -malign-data=@var{type}
@@ -1403,8 +1405,7 @@ See RS/6000 and PowerPC Options.
 -mveclibabi=@var{type}  -mfriz
 -mpointers-to-nested-functions  -msave-toc-indirect  -mpower8-fusion
 -mcrypto  -mhtm  -mquad-memory  -mquad-memory-atomic
--mcompat-align-parm
--mfloat128  -mfloat128-hardware
+-mcompat-align-parm -mfloat128  -mfloat128-hardware -mfloat16
 -mgnu-attribute
 -mstack-protector-guard=@var{guard}  -mstack-protector-guard-reg=@var{reg}
 -mstack-protector-guard-offset=@var{offset}  -mprefixed
@@ -1554,7 +1555,7 @@ See RS/6000 and PowerPC Options.
 -mavxneconvert  -mcmpccxadd  -mamx-fp16  -mprefetchi  -mraoint
 -mamx-complex  -mavxvnniint16  -msm3  -msha512  -msm4  -mapxf
 -musermsr  -mavx10.1  -mavx10.2  -mamx-avx512  -mmovrs  -mamx-movrs 
--mavx512bmm  -mavx10v2aux  -macev1
+-mavx512bmm  -mavx10v2aux  -macev1  -mavx10v1aux
 -mcldemote  -mms-bitfields  -mno-align-stringops  -minline-all-stringops
 -minline-stringops-dynamically  -mstringop-strategy=@var{alg}
 -mkl  -mwidekl
@@ -5799,7 +5800,7 @@ The default @env{GCC_COLORS} is
 error=01;31:warning=01;35:note=01;36:range1=32:range2=34:locus=01:\
 quote=01:path=01;36:fixit-insert=32:fixit-delete=31:\
 diff-filename=01:diff-hunk=32:diff-delete=31:diff-insert=32:\
-type-diff=01;32:fnname=01;32:targs=35:valid=01;31:invalid=01;32\
+type-diff=01;32:fnname=01;32:targs=35:valid=01;31:invalid=01;32:\
 highlight-a=01;32:highlight-b=01;34
 @end smallexample
 @noindent
@@ -11614,6 +11615,16 @@ Suppress warnings when a positional initializer is used to initialize
 a structure that has been marked with the @code{designated_init}
 attribute.
 
+@opindex Wdeprecated-octal-literal
+@opindex Wno-deprecated-octal-literal
+@item -Wdeprecated-octal-literal
+Warn on 0 prefixed octal literals other than 0.  In C++29 and C2Y
+octal literals should be specified with 0o or 0O prefix and the older
+0 prefixed octal literals are deprecated.  0 is not deprecated, but
+00 or 0177 is and should be written in C++29 or C2Y as 0o0 (or in this
+case 0) or 0o177 (or 0O177).
+This flag is enabled by default for @option{-std=c++29}.
+
 @opindex Wzero-init-padding-bits=
 @item -Wzero-init-padding-bits=@var{value}
 Warn about automatic variable initializers that might not zero
@@ -12653,6 +12664,7 @@ of the following functions for working with file descriptors:
 @itemize @bullet
 @item @code{open}
 @item @code{close}
+@item @code{closefrom}
 @item @code{creat}
 @item @code{dup}, @code{dup2} and @code{dup3}
 @item @code{isatty}
@@ -13662,6 +13674,7 @@ also turns on the following optimization flags:
 -fcse-follow-jumps  -fcse-skip-blocks
 -fdelete-null-pointer-checks -fdep-fusion
 -fdevirtualize  -fdevirtualize-speculatively
+-fduplicate-switch-dispatch
 -fexpensive-optimizations
 -ffinite-loops
 -fgcse  -fgcse-lm
@@ -13735,7 +13748,7 @@ Optimize for size.  @option{-Os} enables all @option{-O2} optimizations
 except those that often increase code size:
 
 @gccoptlist{-falign-functions  -falign-jumps
--falign-labels  -falign-loops
+-falign-labels  -falign-loops  -fduplicate-switch-dispatch
 -fprefetch-loop-arrays  -freorder-blocks-algorithm=stc}
 
 It also enables @option{-finline-functions}, causes the compiler to tune for
@@ -14304,6 +14317,24 @@ Enabled by default at @option{-O1} and higher.
 @item -fdse
 Perform dead store elimination (DSE) on RTL@.
 Enabled by default at @option{-O1} and higher.
+
+@opindex fduplicate-switch-dispatch
+@opindex fno-duplicate-switch-dispatch
+@item -fduplicate-switch-dispatch
+If supported by the target machine, give eligible predecessors of a switch at
+a loop head their own copy of the jump-table branch.  A bytecode interpreter
+written with such a @code{switch} otherwise sends every opcode transition
+through one indirect branch instruction.  This can make indirect target
+prediction less effective.  GCC already performs the same transformation for
+the computed gotos of an interpreter written with the labels-as-values
+extension.
+
+It trades size for speed, so the amount copied is bounded by
+@option{--param=max-goto-duplication-insns}.  The transformation runs only
+with @option{-fexpensive-optimizations} and only in functions that are
+optimized for speed.
+
+Enabled at levels @option{-O2}, @option{-O3}.
 
 @opindex fif-conversion
 @opindex fno-if-conversion
@@ -22525,6 +22556,21 @@ gfx1102, gfx1103, gfx1150, gfx1151, gfx1152, gfx1153, gfx1154.
 @item -mgang-private-size=@var{bytes}
 Set the amount of local data-share (LDS) memory to reserve for
 gang-private variables.  The default is 512.
+
+@opindex mmin-waves-per-cu
+@item -mmin-waves-per-cu=@var{n}
+Limit the register resources used by kernel entry functions so that at least
+@var{n} wavefronts can run at once on each compute unit.  AMD GPUs have a large
+register file that is divided between the running waves (threads), so
+specifying a larger @var{n} means reducing the register reservation for each.
+This option only sets a minimum; the compiler does not reserve registers if it
+did not need them.  Only register usage is limited; LDS usage may still
+restrict occupancy.  Functions called from a kernel already use a fixed small
+set of registers, so they are not affected.  @var{n} must be between 4 and 40;
+values above the maximum for the selected device are reduced to that maximum,
+with a warning.  The default is 4, which imposes no limit.  In order to run
+more than 16 waves concurrently, on a CU, it must be occupied by multiple teams
+or gangs.
 
 @opindex msram-ecc
 @item -msram-ecc=on
@@ -31519,9 +31565,10 @@ When @option{-mtune=} is not specified, GCC uses the setting from
 @option{-mtune=native} and @option{-mcpu=native} identify the core the
 compiler is running on, subject to the same restrictions and the same
 caveat about unlike cores as @option{-march=native} above.
-@option{-mcpu=native} additionally selects the detected architecture.  A
-core the compiler has no hardware identification for leaves the tuning at
-its default rather than causing an error.
+@option{-mcpu=native} additionally selects the detected architecture, and
+the detected core as if by @option{-mcpu=}.  A core the compiler has no
+hardware identification for leaves the tuning at its default rather than
+causing an error.
 
 The @samp{size} choice is not intended for use by end-users.  This is used
 when @option{-Os} is specified.  It overrides the instruction cost info
@@ -31648,6 +31695,30 @@ The precedence among @option{-mzilsd-word-align},
 @option{-mzilsd-strict-align}, @option{-mstrict-align},
 @option{-mno-strict-align}, @option{-mscalar-strict-align}, and
 @option{-mno-scalar-strict-align} is determined by the last one specified.
+
+@opindex mfix-sifive-mal-9174
+@opindex mno-fix-sifive-mal-9174
+@opindex mfix-sifive-mal-9191
+@opindex mno-fix-sifive-mal-9191
+@item -mfix-sifive-mal-9174
+@itemx -mno-fix-sifive-mal-9174
+@itemx -mfix-sifive-mal-9191
+@itemx -mno-fix-sifive-mal-9191
+Enable or disable the workaround for SiFive erratum MAL-9174, also known
+as MAL-9191, which keeps the destination of a vector indexed load from
+overlapping its index.  On the affected cores, a trap in the middle of
+such a load can clobber the index, so the load reads from the wrong
+address when it is restarted.
+
+By default, the workarounds for the errata of the processor selected by
+@option{-mcpu} are enabled, along with the ones given by the
+@option{--with-errata} configure option.  @option{-mtune} has no effect
+on them.  The errata of each processor are:
+
+@table @samp
+@item sifive-p870-d
+@samp{sifive-mal-9174} (also @samp{sifive-mal-9191})
+@end table
 
 @opindex mmax-vectorization
 @opindex mno-max-vectorization
@@ -32241,6 +32312,28 @@ Enable/disable using ISA 3.0 hardware instructions to support the
 The default for @option{-mfloat128-hardware} is enabled on PowerPC
 Linux systems using the ISA 3.0 instruction set, and disabled on other
 systems.
+
+
+@opindex mfloat16
+@opindex mno-float16
+@item -mfloat16
+@itemx -mno-float16
+Enable/disable both the @code{_Float16} and @code{__bf16} keywords
+for using 16-bit floating point.
+
+The @code{_Float16} keyword is for IEEE 16-bit floating point and GCC
+generates either software emulation for IEEE 16-bit floating point or
+hardware instructions.
+
+The @code{__bf16} keyword is for Google brain 16-bit floating
+point and GCC generates either software emulation for Google brain
+16-bit floating point or hardware instructions.
+
+At the current time, 16-bit floating point support is experimental,
+and support may be changed in future releases.
+
+The configuration option @option{--with-powerpc-float16} controls
+whether @option{-mfloat16} is enabled by default.
 
 @opindex m32
 @opindex m64
@@ -36407,6 +36500,12 @@ AVX10.1 and AVX10V2AUX built-in functions and code generation.
 @item -macev1
 Support MMX, SSE, SSE2, SSE3, SSSE3, SSE4.1, SSE4.2, AVX, AVX2,
 AVX10.1 and ACEV1 built-in functions and code generation.
+
+@opindex mavx10v1aux
+@opindex mno-avx10v1aux
+@item -mavx10v1aux
+Support MMX, SSE, SSE2, SSE3, SSSE3, SSE4.1, SSE4.2, AVX, AVX2,
+AVX10.1 and AVX10V1AUX built-in functions and code generation.
 @end table
 
 These additional options are available for the x86 processor family.
@@ -37013,32 +37112,43 @@ GCC currently emits calls to @code{vmldExp2}, @code{vmldLn2},
 @code{vmlsSinh4}, @code{vmlsSin4}, @code{vmlsAsinh4}, @code{vmlsAsin4},
 @code{vmlsCosh4}, @code{vmlsCos4}, @code{vmlsAcosh4} and @code{vmlsAcos4} for
 corresponding function type when @option{-mveclibabi=svml} is used,
-@code{amd_vrs4_acosf}, @code{amd_vrs16_acosf}, @code{amd_vrd8_asin},
-@code{amd_vrs4_asinf}, @code{amd_vrs8_asinf}, @code{amd_vrs16_asinf},
-@code{amd_vrd2_atan}, @code{amd_vrd8_atan}, @code{amd_vrs4_atanf},
-@code{amd_vrs8_atanf}, @code{amd_vrs16_atanf}, @code{amd_vrd2_cos},
-@code{amd_vrd4_cos}, @code{amd_vrd8_cos}, @code{amd_vrs4_cosf},
-@code{amd_vrs8_cosf}, @code{amd_vrs16_cosf}, @code{amd_vrs4_coshf},
-@code{amd_vrs8_coshf}, @code{amd_vrd2_erf}, @code{amd_vrd4_erf},
-@code{amd_vrd8_erf}, @code{amd_vrs4_erff}, @code{amd_vrs8_erff},
-@code{amd_vrs16_erff}, @code{amd_vrd2_exp}, @code{amd_vrd4_exp},
-@code{amd_vrd8_exp}, @code{amd_vrs4_expf}, @code{amd_vrs8_expf},
-@code{amd_vrs16_expf}, @code{amd_vrd2_exp10}, @code{amd_vrs4_exp10f},
-@code{amd_vrd2_exp2}, @code{amd_vrd4_exp2}, @code{amd_vrd8_exp2},
-@code{amd_vrs4_exp2f}, @code{amd_vrs8_exp2f}, @code{amd_vrs16_exp2f},
-@code{amd_vrs4_expm1f}, @code{amd_vrd2_log}, @code{amd_vrd4_log},
-@code{amd_vrd8_log}, @code{amd_vrs4_logf}, @code{amd_vrs8_logf},
-@code{amd_vrs16_logf}, @code{amd_vrd2_log10}, @code{amd_vrs4_log10f},
-@code{amd_vrs8_log10f}, @code{amd_vrs16_log10f}, @code{amd_vrd2_log1p},
-@code{amd_vrs4_log1pf}, @code{amd_vrd2_log2}, @code{amd_vrd4_log2},
-@code{amd_vrd8_log2}, @code{amd_vrs4_log2f}, @code{amd_vrs8_log2f},
-@code{amd_vrs16_log2f}, @code{amd_vrd2_pow}, @code{amd_vrd4_pow},
-@code{amd_vrd8_pow}, @code{amd_vrs4_powf}, @code{amd_vrs8_powf},
-@code{amd_vrs16_powf}, @code{amd_vrd2_sin}, @code{amd_vrd4_sin},
-@code{amd_vrd8_sin}, @code{amd_vrs4_sinf}, @code{amd_vrs8_sinf},
-@code{amd_vrs16_sinf}, @code{amd_vrd2_tan}, @code{amd_vrd4_tan},
-@code{amd_vrd8_tan}, @code{amd_vrs16_tanf}, @code{amd_vrs4_tanhf},
-@code{amd_vrs8_tanhf}, @code{amd_vrs16_tanhf} for the corresponding function
+@code{amd_vrd2_acos}, @code{amd_vrd2_asin}, @code{amd_vrd2_atan},
+@code{amd_vrd2_atan2}, @code{amd_vrd2_cbrt}, @code{amd_vrd2_cos},
+@code{amd_vrd2_cosh}, @code{amd_vrd2_erf}, @code{amd_vrd2_erfc},
+@code{amd_vrd2_exp}, @code{amd_vrd2_exp10}, @code{amd_vrd2_exp2},
+@code{amd_vrd2_log}, @code{amd_vrd2_log10}, @code{amd_vrd2_log1p},
+@code{amd_vrd2_log2}, @code{amd_vrd2_pow}, @code{amd_vrd2_sin},
+@code{amd_vrd2_tan}, @code{amd_vrd2_tanh}, @code{amd_vrd4_acos},
+@code{amd_vrd4_asin}, @code{amd_vrd4_atan}, @code{amd_vrd4_atan2},
+@code{amd_vrd4_cos}, @code{amd_vrd4_cosh}, @code{amd_vrd4_erf},
+@code{amd_vrd4_erfc}, @code{amd_vrd4_exp}, @code{amd_vrd4_exp10},
+@code{amd_vrd4_exp2}, @code{amd_vrd4_log}, @code{amd_vrd4_log2},
+@code{amd_vrd4_pow}, @code{amd_vrd4_sin}, @code{amd_vrd4_tan},
+@code{amd_vrd4_tanh}, @code{amd_vrd8_acos}, @code{amd_vrd8_asin},
+@code{amd_vrd8_atan}, @code{amd_vrd8_atan2}, @code{amd_vrd8_cos},
+@code{amd_vrd8_cosh}, @code{amd_vrd8_erf}, @code{amd_vrd8_erfc},
+@code{amd_vrd8_exp}, @code{amd_vrd8_exp10}, @code{amd_vrd8_exp2},
+@code{amd_vrd8_log}, @code{amd_vrd8_log2}, @code{amd_vrd8_pow},
+@code{amd_vrd8_sin}, @code{amd_vrd8_tan}, @code{amd_vrd8_tanh},
+@code{amd_vrs16_acosf}, @code{amd_vrs16_asinf}, @code{amd_vrs16_atanf},
+@code{amd_vrs16_cosf}, @code{amd_vrs16_coshf}, @code{amd_vrs16_erfcf},
+@code{amd_vrs16_erff}, @code{amd_vrs16_exp10f}, @code{amd_vrs16_exp2f},
+@code{amd_vrs16_expf}, @code{amd_vrs16_log10f}, @code{amd_vrs16_log2f},
+@code{amd_vrs16_logf}, @code{amd_vrs16_powf}, @code{amd_vrs16_sinf},
+@code{amd_vrs16_tanf}, @code{amd_vrs16_tanhf}, @code{amd_vrs4_acosf},
+@code{amd_vrs4_asinf}, @code{amd_vrs4_atanf}, @code{amd_vrs4_cbrtf},
+@code{amd_vrs4_cosf}, @code{amd_vrs4_coshf}, @code{amd_vrs4_erfcf},
+@code{amd_vrs4_erff}, @code{amd_vrs4_exp10f}, @code{amd_vrs4_exp2f},
+@code{amd_vrs4_expf}, @code{amd_vrs4_expm1f}, @code{amd_vrs4_log10f},
+@code{amd_vrs4_log1pf}, @code{amd_vrs4_log2f}, @code{amd_vrs4_logf},
+@code{amd_vrs4_powf}, @code{amd_vrs4_sinf}, @code{amd_vrs4_tanf},
+@code{amd_vrs4_tanhf}, @code{amd_vrs8_acosf}, @code{amd_vrs8_asinf},
+@code{amd_vrs8_atanf}, @code{amd_vrs8_cbrtf}, @code{amd_vrs8_cosf},
+@code{amd_vrs8_coshf}, @code{amd_vrs8_erfcf}, @code{amd_vrs8_erff},
+@code{amd_vrs8_exp10f}, @code{amd_vrs8_exp2f}, @code{amd_vrs8_expf},
+@code{amd_vrs8_log10f}, @code{amd_vrs8_log2f}, @code{amd_vrs8_logf},
+@code{amd_vrs8_powf}, @code{amd_vrs8_sinf}, @code{amd_vrs8_tanf},
+and @code{amd_vrs8_tanhf} for the corresponding function
 type when @option{-mveclibabi=aocl} is used, and @code{__vrd2_sin},
 @code{__vrd2_cos}, @code{__vrd2_exp}, @code{__vrd2_log}, @code{__vrd2_log2},
 @code{__vrd2_log10}, @code{__vrs4_sinf}, @code{__vrs4_cosf},

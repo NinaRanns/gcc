@@ -61,7 +61,7 @@ extern const char *host_detect_local_cpu (int argc, const char **argv);
 # define RISCV_NATIVE_SPECS						\
   "%{march=native:%<march=native %:local_cpu_detect(arch)} "		\
   "%{mtune=native:%<mtune=native %:local_cpu_detect(tune)} "		\
-  "%{mcpu=native:%<mcpu=native "					\
+  "%{mcpu=native:%<mcpu=native %:local_cpu_detect(cpu) "		\
     "%{!march=*|march=unset:%<march=* %:local_cpu_detect(arch)} "	\
     "%{!mtune=*:%:local_cpu_detect(tune)}} "
 #else
@@ -1240,6 +1240,7 @@ extern const enum reg_class riscv_regno_to_class[];
 extern bool riscv_slow_unaligned_access_p;
 extern bool riscv_vector_unaligned_access_p;
 extern bool riscv_user_wants_strict_align;
+extern unsigned HOST_WIDE_INT riscv_errata;
 extern unsigned riscv_stack_boundary;
 extern unsigned riscv_bytes_per_vector_chunk;
 extern poly_uint16 riscv_vector_chunks;

@@ -5318,8 +5318,8 @@ curr_insn_transform (bool check_only_p)
 	  *loc = new_reg;
 	  lra_update_dup (curr_id, i);
 	}
-      else if (goal_alt_matched[i][0] == -1 && goal_alt_offmemok[i]
-	       && reg_plus_const_p (op))
+      else if (goal_alt_matched[i][0] == -1 && goal_alt[i] == NO_REGS
+	       && goal_alt_offmemok[i] && reg_plus_const_p (op))
 	{
 	  /* Materialize the sum probably produced by elimination of a register
 	     and then spill it into memory to satisfy the memory constraint.  */
@@ -5329,19 +5329,17 @@ curr_insn_transform (bool check_only_p)
 			      curr_insn);
 	  rtx mem_pseudo;
 
+	  push_to_sequence (before);
 	  if (get_reload_reg (curr_static_id->operand[i].type, mode, op,
 			      rclass, NULL, false, false, "elimination sum",
 			      &new_reg))
-	    {
-	      push_to_sequence (before);
-	      lra_emit_move (new_reg, op);
-	      mem_pseudo = lra_create_new_reg (mode, NULL_RTX, NO_REGS,
-					       NULL, "elimination sum mem");
-	      emit_insn (emit_spill_move (true, mem_pseudo, new_reg));
-	      before = end_sequence ();
-	      *curr_id->operand_loc[i] = mem_pseudo;
-	      lra_update_dup (curr_id, i);
-	    }
+	    lra_emit_move (new_reg, op);
+	  mem_pseudo = lra_create_new_reg (mode, NULL_RTX, NO_REGS,
+					   NULL, "elimination sum mem");
+	  emit_insn (emit_spill_move (true, mem_pseudo, new_reg));
+	  before = end_sequence ();
+	  *curr_id->operand_loc[i] = mem_pseudo;
+	  lra_update_dup (curr_id, i);
 	}
       else if (goal_alt_matched[i][0] == -1)
 	{
@@ -7617,11 +7615,12 @@ inherit_in_ebb (rtx_insn *head, rtx_insn *tail)
 	    }
 	  last_processed_bb = curr_bb;
 	  last_insn = get_last_insertion_point (curr_bb);
+	  auto call = dyn_cast<rtx_call_insn *> (last_insn);
 	  after_p = (! JUMP_P (last_insn)
-		     && (! CALL_P (last_insn)
-			 || (find_reg_note (last_insn,
+		     && (! call
+			 || (find_reg_note (call,
 					   REG_NORETURN, NULL_RTX) == NULL_RTX
-			     && ! SIBLING_CALL_P (last_insn))));
+			     && ! SIBLING_CALL_P (call))));
 	  CLEAR_HARD_REG_SET (potential_reload_hard_regs);
 	  EXECUTE_IF_SET_IN_BITMAP (to_process, 0, j, bi)
 	    {
@@ -7798,19 +7797,19 @@ inherit_in_ebb (rtx_insn *head, rtx_insn *tail)
 				      ALL_REGS, curr_insn,
 				      to_inherit[i].insns))
 	      change_p = true;
-	  if (CALL_P (curr_insn))
+	  if (auto call = dyn_cast<rtx_call_insn *> (curr_insn))
 	    {
 	      rtx cheap, pat, dest;
 	      rtx_insn *restore;
 	      int regno, hard_regno;
 
 	      calls_num++;
-	      function_abi callee_abi = insn_callee_abi (curr_insn);
+	      function_abi callee_abi = insn_callee_abi (call);
 	      last_call_for_abi[callee_abi.id ()] = calls_num;
 	      full_and_partial_call_clobbers
 		|= callee_abi.full_and_partial_reg_clobbers ();
-	      first_call_insn = curr_insn;
-	      if ((cheap = find_reg_note (curr_insn,
+	      first_call_insn = call;
+	      if ((cheap = find_reg_note (call,
 					  REG_RETURNED, NULL_RTX)) != NULL_RTX
 		  && ((cheap = XEXP (cheap, 0)), true)
 		  && (regno = REGNO (cheap)) >= FIRST_PSEUDO_REGISTER
@@ -7825,7 +7824,7 @@ inherit_in_ebb (rtx_insn *head, rtx_insn *tail)
 		     REG_RETURNED note says that the pseudo value is
 		     in the call result and the pseudo is an argument
 		     of the call.  */
-		  pat = PATTERN (curr_insn);
+		  pat = PATTERN (call);
 		  if (GET_CODE (pat) == PARALLEL)
 		    pat = XVECEXP (pat, 0, 0);
 		  dest = SET_DEST (pat);
@@ -7836,7 +7835,7 @@ inherit_in_ebb (rtx_insn *head, rtx_insn *tail)
 		      start_sequence ();
 		      emit_move_insn (cheap, copy_rtx (dest));
 		      restore = end_sequence ();
-		      lra_process_new_insns (curr_insn, NULL, restore,
+		      lra_process_new_insns (call, NULL, restore,
 					     "Inserting call parameter restore");
 		      /* We don't need to save/restore of the pseudo from
 			 this call.	 */

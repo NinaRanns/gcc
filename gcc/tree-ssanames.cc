@@ -103,17 +103,6 @@ range_info_free (tree name)
   ggc_free (mem);
 }
 
-/* Return NAME's pointer range storage, or NULL if none exists.  */
-
-static inline prange_storage *
-ssa_name_prange_storage (const_tree name)
-{
-  vrange_storage *mem = SSA_NAME_RANGE_INFO (name);
-  if (!mem || mem->m_discriminator != VR_PRANGE)
-    return NULL;
-  return static_cast <prange_storage *> (mem);
-}
-
 /* Attach PT to NAME, creating range storage if necessary.  */
 
 static void
@@ -122,7 +111,7 @@ set_pt_solution (tree name, pt_solution *pt)
   gcc_checking_assert (POINTER_TYPE_P (TREE_TYPE (name)));
   if (!SSA_NAME_RANGE_INFO (name))
     SSA_NAME_RANGE_INFO (name) = ggc_alloc_vrange_storage (TREE_TYPE (name));
-  ssa_name_prange_storage (name)->pt = pt;
+  ssa_name_prange_info (name)->pt = pt;
 }
 
 /* Return NAME's solution, creating an unknown solution if necessary.  */
@@ -131,22 +120,13 @@ static pt_solution *
 get_pt_solution (tree name)
 {
   gcc_assert (POINTER_TYPE_P (TREE_TYPE (name)));
-  prange_storage *s = ssa_name_prange_storage (name);
+  prange_storage *s = ssa_name_prange_info (name);
   if (s && s->pt)
     return s->pt;
   pt_solution *pt = ggc_cleared_alloc<pt_solution> ();
   pt_solution_reset (pt);
   set_pt_solution (name, pt);
   return pt;
-}
-
-/* Return NAME's points-to solution, or NULL if none exists.  */
-
-const pt_solution *
-ssa_name_pt_solution (const_tree name)
-{
-  prange_storage *s = ssa_name_prange_storage (name);
-  return s ? s->pt : NULL;
 }
 
 /* Make PT the points-to solution for NAME.  */
@@ -173,27 +153,19 @@ range_info_set_range (tree name, const vrange &r)
 {
   if (!SSA_NAME_RANGE_INFO (name) || !range_info_fits_p (name, r))
     {
-      // Preserve SSA-owned points-to and alignment information when the
+      // Preserve SSA-owned points-to information when the
       // variable-sized range storage must grow.
       pt_solution *pt = NULL;
-      unsigned int align = 0, misalign = 0;
-      if (prange_storage *old = ssa_name_prange_storage (name))
-	{
-	  pt = old->pt;
-	  align = old->align;
-	  misalign = old->misalign;
-	}
+      if (prange_storage *old = ssa_name_prange_info (name))
+	pt = old->pt;
       if (SSA_NAME_RANGE_INFO (name))
 	range_info_free (name);
 
       vrange_storage *mem = range_info_alloc (name, r);
-      if (mem && (pt || align))
+      if (mem && pt)
 	{
-	  gcc_checking_assert (mem->m_discriminator == VR_PRANGE);
-	  prange_storage *s = static_cast <prange_storage *> (mem);
+	  prange_storage *s = mem->dyn_prange ();
 	  s->pt = pt;
-	  s->align = align;
-	  s->misalign = misalign;
 	}
       return mem != NULL;
     }
@@ -497,14 +469,6 @@ set_range_info (tree name, const vrange &r)
   if (!tmp.intersect (r) || tmp.undefined_p ())
     return false;
 
-  if (POINTER_TYPE_P (type))
-    {
-      // Preserve nonnullness in the points-to solution as well.
-      pt_solution *pt = get_pt_solution (name);
-      if (!tmp.contains_zero_p () && pt->null)
-	set_ptr_nonnull (name);
-    }
-
   if (!range_info_set_range (name, tmp))
     return false;
 
@@ -523,13 +487,31 @@ set_range_info (tree name, const vrange &r)
   return true;
 }
 
+/* query nonnull attribute for pointer NAME.  */
+
+bool
+ptr_nonnull_p (tree name)
+{
+  gcc_assert (POINTER_TYPE_P (TREE_TYPE (name)));
+  prange_storage *ps = ssa_name_prange_info (name);
+  return ps ? ps->nonnull_p (TREE_TYPE (name)) : false;
+}
+
 /* Set nonnull attribute to pointer NAME.  */
 
 void
 set_ptr_nonnull (tree name)
 {
   gcc_assert (POINTER_TYPE_P (TREE_TYPE (name)));
-  get_pt_solution (name)->null = 0;
+  prange_storage *ps = ssa_name_prange_info (name);
+  if (ps)
+    {
+      ps->set_nonnull (TREE_TYPE (name));
+      return;
+    }
+  prange pr;
+  pr.set_nonzero (TREE_TYPE (name));
+  range_info_set_range (name, pr);
 }
 
 /* Update the non-zero bits bitmask of NAME.  */
@@ -537,7 +519,13 @@ set_ptr_nonnull (tree name)
 void
 set_nonzero_bits (tree name, const wide_int &mask)
 {
-  gcc_assert (!POINTER_TYPE_P (TREE_TYPE (name)));
+  if (POINTER_TYPE_P (TREE_TYPE (name)))
+    {
+      prange p (TREE_TYPE (name));
+      p.set_nonzero_bits (mask);
+      set_range_info (name, p);
+      return;
+    }
 
   int_range<2> r (TREE_TYPE (name));
   r.set_nonzero_bits (mask);
@@ -552,7 +540,13 @@ set_nonzero_bits (tree name, const wide_int &mask)
 void
 set_bitmask (tree name, const wide_int &value, const wide_int &mask)
 {
-  gcc_assert (!POINTER_TYPE_P (TREE_TYPE (name)));
+  if (POINTER_TYPE_P (TREE_TYPE (name)))
+    {
+      prange p (TREE_TYPE (name));
+      p.update_bitmask (irange_bitmask (value, mask));
+      set_range_info (name, p);
+      return;
+    }
 
   int_range_max r (TREE_TYPE (name));
   r.update_bitmask (irange_bitmask (value, mask));
@@ -589,9 +583,9 @@ get_nonzero_bits_1 (const_tree name)
   // need to extract the bitmask like integers do.
   if (POINTER_TYPE_P (TREE_TYPE (name)))
     {
-      prange tmp;
-      range_info_get_range (name, tmp);
-      return tmp.get_bitmask ().get_nonzero_bits ();
+      prange_storage *s = ssa_name_prange_info (name);
+      gcc_checking_assert (s);
+      return s->get_bitmask (TREE_TYPE (name)).get_nonzero_bits ();
     }
 
   if (!irange::supports_p (TREE_TYPE (name)))
@@ -639,10 +633,24 @@ get_known_nonzero_bits_1 (const_tree name)
   /* Use element_precision instead of TYPE_PRECISION so complex and
      vector types get a non-zero precision.  */
   unsigned int precision = element_precision (TREE_TYPE (name));
-  if (TREE_CODE (name) != SSA_NAME || POINTER_TYPE_P (TREE_TYPE (name)))
+  if (TREE_CODE (name) != SSA_NAME)
     return wi::shwi (0, precision);
 
-  if (!SSA_NAME_RANGE_INFO (name) || !irange::supports_p (TREE_TYPE (name)))
+  if (!SSA_NAME_RANGE_INFO (name))
+    return wi::shwi (0, precision);
+
+  // Known pointer bits, including alignment, are encoded in the bitmask
+  if (POINTER_TYPE_P (TREE_TYPE (name)))
+    {
+      prange_storage *s = ssa_name_prange_info (name);
+      gcc_checking_assert (s);
+      if (s->undefined_p ())
+	return wi::shwi (0, precision);
+      irange_bitmask bm = s->get_bitmask (TREE_TYPE (name));
+      return wi::bit_and_not (bm.value (), bm.mask ());
+    }
+
+  if (!irange::supports_p (TREE_TYPE (name)))
     return wi::shwi (0, precision);
 
   int_range_max tmp;
@@ -835,41 +843,25 @@ bitmask_to_alignment (const irange_bitmask &bm, unsigned int *alignp,
    false if no alignment beyond byte alignment is known.  */
 
 bool
-get_ptr_info_alignment (const_tree name, unsigned int *alignp,
+get_ssa_name_alignment (const_tree name, unsigned int *alignp,
 			unsigned int *misalignp)
 {
   if (!POINTER_TYPE_P (TREE_TYPE (name)) || !SSA_NAME_RANGE_INFO (name))
     return false;
 
-  prange r;
-  range_info_get_range (name, r);
-  if (r.undefined_p ())
+  prange_storage *s = ssa_name_prange_info (name);
+  if (!s)
     return false;
 
-  bool known = bitmask_to_alignment (r.get_bitmask (), alignp, misalignp);
-
-  /* Legacy fields may know less, but useful alignment must be implied
-     by the bitmask.  Alignment one carries no information.  */
-  prange_storage *s = ssa_name_prange_storage (name);
-  gcc_checking_assert (s->align <= 1
-		       || (known && *alignp >= s->align
-			   && (*misalignp & (s->align - 1)) == s->misalign));
-  return known;
+  return bitmask_to_alignment (s->get_bitmask (TREE_TYPE (name)),
+			       alignp, misalignp);
 }
 
 /* Clear NAME's known bits independently of the legacy alignment fields.  */
 
 void
-mark_ptr_info_alignment_unknown (tree name)
+mark_ssa_name_alignment_unknown (tree name)
 {
-  prange_storage *pi = ssa_name_prange_storage (name);
-
-  if (pi)
-    {
-      pi->align = 0;
-      pi->misalign = 0;
-    }
-
   if (!SSA_NAME_RANGE_INFO (name))
     return;
 
@@ -888,7 +880,7 @@ mark_ptr_info_alignment_unknown (tree name)
    information if the requested alignment conflicts with known bits.  */
 
 void
-set_ptr_info_alignment (tree name, unsigned int align, unsigned int misalign)
+set_ssa_name_alignment (tree name, unsigned int align, unsigned int misalign)
 {
   gcc_checking_assert (align != 0);
   gcc_assert ((align & (align - 1)) == 0);
@@ -911,14 +903,8 @@ set_ptr_info_alignment (tree name, unsigned int align, unsigned int misalign)
     return;
 
   r.update_bitmask (cur);
-  if (r.undefined_p () || !range_info_set_range (name, r))
-    return;
-
-  /* Transitional fields are updated only after the range accepts the
-     refinement.  Reacquire storage since the update may reallocate it.  */
-  prange_storage *s = ssa_name_prange_storage (name);
-  s->align = align;
-  s->misalign = misalign;
+  if (!r.undefined_p ())
+    range_info_set_range (name, r);
 }
 
 
@@ -941,12 +927,12 @@ copy_ssa_name_fn (struct function *fn, tree name, gimple *stmt)
   return new_name;
 }
 
-/* Give DEST its own copy of the points-to and alignment information of
+/* Give DEST its own copy of the points-to information of
    the SSA name SRC.  SRC may be NULL_TREE or carry no information, in
    which case DEST is left alone.  */
 
 void
-duplicate_ssa_name_ptr_info (tree dest, const pt_solution* pt)
+duplicate_ssa_name_pt_solution (tree dest, const pt_solution* pt)
 {
   gcc_assert (POINTER_TYPE_P (TREE_TYPE (dest)));
   gcc_assert (!ssa_name_pt_solution (dest));
@@ -958,24 +944,28 @@ duplicate_ssa_name_ptr_info (tree dest, const pt_solution* pt)
   set_pt_solution (dest, copy);
 }
 
-/* Give DEST its own copy of the points-to and alignment information of
+/* Give DEST its own copy of the points-to information of
    the SSA name SRC.  SRC may be NULL_TREE or carry no information, in
    which case DEST is left alone.  */
 
 void
-duplicate_ssa_name_ptr_info (tree dest, tree src)
+duplicate_ssa_name_pt_solution (tree dest, tree src)
 {
   if (!src)
      return;
 
   if (const pt_solution *pt = ssa_name_pt_solution (src))
-    duplicate_ssa_name_ptr_info (dest, pt);
+    duplicate_ssa_name_pt_solution (dest, pt);
 }
 
-/* Copy any global range and aliasing information from SRC to NAME.  */
+/* Copy any global range information from SRC to NAME.  If REMOVE_LOCAL_ADDR
+   is true, then any specified address that a prange may refer to is checked
+   to see if it's local to the function and removed if so.
+   The default is FALSE, which is the previous default behaviour and copies
+   the entire range as is.  */
 
 void
-duplicate_ssa_name_range_info (tree name, tree src)
+duplicate_ssa_name_range_info (tree name, tree src, bool remove_local_addr)
 {
   gcc_checking_assert (!SSA_NAME_RANGE_INFO (name));
 
@@ -984,16 +974,11 @@ duplicate_ssa_name_range_info (tree name, tree src)
 
   value_range src_range (TREE_TYPE (src));
   range_info_get_range (src, src_range);
+
+  /* Remove any local addresses from the range if present.  */
+  if (remove_local_addr && is_a <prange> (src_range))
+    as_a <prange> (src_range).clear_function_local_addr ();
   range_info_set_range (name, src_range);
-
-  /* For a pointer the aliasing info lives in the storage just created,
-     so it has to be copied as part of the same operation.  */
-  if (POINTER_TYPE_P (TREE_TYPE (src)))
-    duplicate_ssa_name_ptr_info (name, src);
-
-  unsigned align, misalign;
-  if (get_ptr_info_alignment (src, &align, &misalign))
-     set_ptr_info_alignment (name, align, misalign);
 }
 
 /* For a SSA copy DEST = SRC duplicate SSA info present on DEST to SRC
@@ -1009,7 +994,10 @@ maybe_duplicate_ssa_info_at_copy (tree dest, tree src)
     return;
 
   if (SSA_NAME_RANGE_INFO (dest) && !SSA_NAME_RANGE_INFO (src))
-    duplicate_ssa_name_range_info (src, dest);
+    {
+      duplicate_ssa_name_range_info (src, dest);
+      duplicate_ssa_name_pt_solution (src, dest);
+    }
 }
 
 
@@ -1022,7 +1010,10 @@ duplicate_ssa_name_fn (struct function *fn, tree name, gimple *stmt)
   tree new_name = copy_ssa_name_fn (fn, name, stmt);
 
   if (SSA_NAME_RANGE_INFO (name))
-    duplicate_ssa_name_range_info (new_name, name);
+    {
+      duplicate_ssa_name_range_info (new_name, name);
+      duplicate_ssa_name_pt_solution (new_name, name);
+    }
 
   return new_name;
 }
@@ -1035,17 +1026,12 @@ void
 reset_flow_sensitive_info (tree name)
 {
   /* Aliasing info is not flow sensitive, so preserve it if present.  */
-  prange_storage *s = ssa_name_prange_storage (name);
+  prange_storage *s = ssa_name_prange_info (name);
   pt_solution *pt = s ? s->pt : NULL;
+
   SSA_NAME_RANGE_INFO (name) = NULL;
   if (pt)
-    {
-      set_pt_solution (name, pt);
-      /* [E]VRP can derive context sensitive alignment info and
-	 non-nullness properties.  We must reset both.  The alignment went
-	 with the range storage above; only the nullness is left.  */
-      pt->null = 1;
-    }
+    set_pt_solution (name, pt);
 
   // Clear range info in the current range query.
   get_range_query (cfun)->reset_range_info (name);
@@ -1178,61 +1164,4 @@ gimple_opt_pass *
 make_pass_release_ssa_names (gcc::context *ctxt)
 {
   return new pass_release_ssa_names (ctxt);
-}
-
-/* Save and restore of flow sensitive information. */
-
-/* Save off the flow sensitive info from NAME. */
-
-void
-flow_sensitive_info_storage::save (tree name)
-{
-  gcc_assert (state == 0);
-  range_info = SSA_NAME_RANGE_INFO (name);
-  if (!POINTER_TYPE_P (TREE_TYPE (name)))
-    {
-      state = 1;
-      return;
-    }
-  state = -1;
-  const pt_solution *pt = ssa_name_pt_solution (name);
-  null = pt ? pt->null : true;
-}
-
-/* Restore the flow sensitive info from NAME. */
-
-void
-flow_sensitive_info_storage::restore (tree name)
-{
-  gcc_assert (state != 0);
-  /* The storage carries the range, its bitmask and -- for now -- the
-     alignment, so reinstating it restores all three.  Only the nullness
-     lives outside it.  */
-  SSA_NAME_RANGE_INFO (name) = range_info;
-  if (!POINTER_TYPE_P (TREE_TYPE (name)))
-    {
-      gcc_assert (state == 1);
-      return;
-    }
-  gcc_assert (state == -1);
-  prange_storage *s = ssa_name_prange_storage (name);
-  if (s && s->pt)
-    s->pt->null = null;
-}
-
-/* Save off the flow sensitive info from NAME.
-   And reset the flow sensitive info of NAME. */
-
-void
-flow_sensitive_info_storage::save_and_clear (tree name)
-{
-  save (name);
-  reset_flow_sensitive_info (name);
-}
-
-/* Clear the storage. */
-void
-flow_sensitive_info_storage::clear_storage (void)
-{
-  state = 0;
 }

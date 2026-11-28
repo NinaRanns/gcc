@@ -60,6 +60,7 @@ enum riscv_microarchitecture_type {
   xiangshan,
   generic_ooo,
   mips_p8700,
+  mips_i8500,
   tt_ascalon_d8,
   tt_ascalon_xg,
   andes_25_series,
@@ -68,6 +69,7 @@ enum riscv_microarchitecture_type {
   spacemit_x60,
   arcv_rmx100,
   arcv_rhx100,
+  arcv_rpx100,
   xt_c908
 };
 extern enum riscv_microarchitecture_type riscv_microarchitecture;
@@ -202,5 +204,18 @@ enum
 };
 
 #define BITMASK_NOT_YET_ALLOCATED -1
+
+/* Hardware errata that GCC can work around.  */
+enum riscv_erratum
+{
+#define RISCV_ERRATUM(ID, NAME, VAR) RISCV_ERRATUM_##ID,
+#include "riscv-errata.def"
+  RISCV_ERRATUM_MAX
+};
+
+#define RISCV_ERRATUM_MASK(ID) (HOST_WIDE_INT_1U << RISCV_ERRATUM_##ID)
+
+/* True if we work around erratum ID.  */
+#define RISCV_ERRATUM_P(ID) ((riscv_errata & RISCV_ERRATUM_MASK (ID)) != 0)
 
 #endif /* ! GCC_RISCV_OPTS_H */

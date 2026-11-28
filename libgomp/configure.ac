@@ -2,7 +2,7 @@
 # aclocal -I ../config && autoconf && autoheader && automake
 
 AC_INIT([GNU Offloading and Multi Processing Runtime Library], 1.0,,[libgomp])
-AC_CONFIG_HEADER(config.h)
+AC_CONFIG_HEADERS([config.h])
 
 # -------
 # Options
@@ -43,13 +43,10 @@ AM_CONDITIONAL(GENINSRC, test "$enable_generated_files_in_srcdir" = yes)
 #
 # Also, if this library is being configured as part of a cross compiler, the
 # top-level configure script will pass the "real" host as $with_cross_host.
-#
-# Do not delete or change the following two lines.  For why, see
-# http://gcc.gnu.org/ml/libstdc++/2003-07/msg00451.html
-AC_CANONICAL_SYSTEM
+AC_CANONICAL_TARGET
 target_alias=${target_alias-$host_alias}
 
-# Sets up automake.  Must come after AC_CANONICAL_SYSTEM.  Each of the
+# Sets up automake.  Must come after AC_CANONICAL_TARGET.  Each of the
 # following is magically included in AUTOMAKE_OPTIONS in each Makefile.am.
 #  1.9.0:  minimum required version
 #  no-define:  PACKAGE and VERSION will not be #define'd in config.h (a bunch
@@ -261,6 +258,45 @@ esac
 
 GCC_LINUX_FUTEX(:)
 
+LIBGOMP_ENABLE(linux-futex-waitv, default, ,
+  [use the Linux futex_waitv system call],
+  permit yes|no|default)
+
+case "$target" in
+  *-linux* | *-uclinux*)
+    if test x$enable_linux_futex != xyes; then
+      if test x$enable_linux_futex_waitv = xyes; then
+	AC_MSG_ERROR([--enable-linux-futex-waitv requires --enable-linux-futex])
+      fi
+      enable_linux_futex_waitv=no
+    else
+      case "$enable_linux_futex_waitv" in
+	default)
+	  enable_linux_futex_waitv=no
+	  AC_LINK_IFELSE(
+	   [AC_LANG_PROGRAM(
+	    [#include <sys/syscall.h>
+	     #include <unistd.h>],
+	    [syscall (SYS_futex_waitv, 0, 0, 0, 0, 0);])],
+	    [enable_linux_futex_waitv=yes],
+	    [enable_linux_futex_waitv=no])
+	  ;;
+	yes)
+	  AC_LINK_IFELSE(
+	   [AC_LANG_PROGRAM(
+	    [#include <sys/syscall.h>
+	     #include <unistd.h>],
+	    [syscall (SYS_futex_waitv, 0, 0, 0, 0, 0);])],[],
+	    [AC_MSG_ERROR([SYS_futex_waitv required for --enable-linux-futex-waitv])])
+	  ;;
+      esac
+    fi
+    ;;
+  *)
+    enable_linux_futex_waitv=no
+    ;;
+esac
+
 # Check for pthread_{,attr_}[sg]etaffinity_np.
 AC_LINK_IFELSE(
  [AC_LANG_PROGRAM(
@@ -297,7 +333,7 @@ AC_COMPILE_IFELSE(
    #include <sys/utsname.h>],
   [struct utsname buf;
    volatile size_t len = 0;
-   if (!uname (buf))
+   if (!uname (&buf))
      len = strlen (buf.nodename);])],
   AC_DEFINE(HAVE_UNAME, 1,
 [	Define if uname is supported and struct utsname has nodename field.]))

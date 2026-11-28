@@ -628,7 +628,7 @@ Late::visit (AST::Visibility &vis)
 	}
     }
 
-  auto res = ctx.resolve_path (path.get_segments (), mode, Namespace::Types);
+  auto res = ctx.resolve_path (path, mode, Namespace::Types);
 
   if (!res.has_value ())
     {

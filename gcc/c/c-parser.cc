@@ -3376,11 +3376,6 @@ c_parser_declaration_or_fndef (c_parser *parser, bool fndef_ok,
       if (nested && specs->declspec_il == cdil_none)
 	{
 	  tree decl = current_function_decl;
-	  /* Mark nested functions as needing static-chain initially.
-	     lower_nested_functions will recompute it but the
-	     DECL_STATIC_CHAIN flag is also used before that happens,
-	     by initializer_constant_valid_p.  See gcc.dg/nested-fn-2.c.  */
-	  DECL_STATIC_CHAIN (decl) = 1;
 	  add_stmt (fnbody);
 	  finish_function (endloc);
 	  c_pop_function_context ();
@@ -4853,12 +4848,12 @@ c_parser_typeof_specifier (c_parser *parser)
       if (is_unqual)
 	{
 	  bool is_array = TREE_CODE (ret.spec) == ARRAY_TYPE;
-	  int quals = TYPE_QUALS (strip_array_types (ret.spec));
-	  if ((is_array ? quals & ~TYPE_QUAL_ATOMIC : quals)
+	  auto quals = TYPE_QUALS (strip_array_types (ret.spec));
+	  if ((is_array ? quals.without (TYPE_QUAL_ATOMIC) : quals)
 	      != TYPE_UNQUALIFIED)
 	    {
 	      ret.spec = TYPE_MAIN_VARIANT (ret.spec);
-	      if (quals & TYPE_QUAL_ATOMIC && is_array)
+	      if (quals.has (TYPE_QUAL_ATOMIC) && is_array)
 		ret.spec = c_build_qualified_type (ret.spec,
 						   TYPE_QUAL_ATOMIC);
 	    }
@@ -13532,12 +13527,15 @@ c_parser_postfix_expression (c_parser *parser)
 		|| (stdc_rid == C_BUILTIN_STDC_BIT_CEIL && integer_onep (arg)))
 	      expr.value = build_int_cst (type, 0);
 	    else
-	      expr.value
-		= build2_loc (loc, LSHIFT_EXPR, type,
-			      build_int_cst (type,
-					     (stdc_rid
-					      == C_BUILTIN_STDC_BIT_CEIL
-					      ? 2 : 1)), expr.value);
+	      {
+		expr.value
+		  = build2_loc (loc, LSHIFT_EXPR, type,
+				build_int_cst (type,
+					       (stdc_rid
+						== C_BUILTIN_STDC_BIT_CEIL
+						? 2 : 1)), expr.value);
+		suppress_warning (expr.value, OPT_Wshift_count_negative);
+	      }
 	    if (stdc_rid == C_BUILTIN_STDC_BIT_CEIL)
 	      expr.value = build3_loc (loc, COND_EXPR, type,
 				       build2_loc (loc, LE_EXPR,
@@ -13555,16 +13553,47 @@ c_parser_postfix_expression (c_parser *parser)
 	    break;
 	  }
 	case RID_BUILTIN_BSWAPG:
+	case RID_BUILTIN_BITCOMPRESSG:
+	case RID_BUILTIN_BITEXPANDG:
 	case RID_BUILTIN_BITREVERSEG:
+	case RID_BUILTIN_CLMULG:
 	  {
 	    vec<c_expr_t, va_gc> *cexpr_list;
 	    location_t close_paren_loc;
-	    internal_fn ifn
-	      = (c_parser_peek_token (parser)->keyword == RID_BUILTIN_BSWAPG
-		 ? IFN_BSWAP : IFN_BITREVERSE);
-	    const char *name
-	      = (ifn == IFN_BSWAP ? "__builtin_bswapg"
-		 : "__builtin_bitreverseg");
+	    internal_fn ifn;
+	    const char *name;
+	    unsigned minarg = 1, maxarg = 1;
+	    switch (c_parser_peek_token (parser)->keyword)
+	      {
+	      case RID_BUILTIN_BSWAPG:
+		ifn = IFN_BSWAP;
+		name = "__builtin_bswapg";
+		break;
+	      case RID_BUILTIN_BITREVERSEG:
+		ifn = IFN_BITREVERSE;
+		name = "__builtin_bitreverseg";
+		break;
+	      case RID_BUILTIN_CLMULG:
+		ifn = IFN_CLMUL;
+		name = "__builtin_clmulg";
+		minarg = 2;
+		maxarg = 3;
+		break;
+	      case RID_BUILTIN_BITCOMPRESSG:
+		ifn = IFN_BITCOMPRESS;
+		name = "__builtin_bitcompressg";
+		minarg = 2;
+		maxarg = 2;
+		break;
+	      case RID_BUILTIN_BITEXPANDG:
+		ifn = IFN_BITEXPAND;
+		name = "__builtin_bitexpandg";
+		minarg = 2;
+		maxarg = 2;
+		break;
+	      default:
+		gcc_unreachable ();
+	      }
 
 	    c_parser_consume_token (parser);
 	    if (!c_parser_get_builtin_args (parser, name, &cexpr_list, false,
@@ -13574,7 +13603,8 @@ c_parser_postfix_expression (c_parser *parser)
 		break;
 	      }
 
-	    if (vec_safe_length (cexpr_list) != 1)
+	    const unsigned nargs = vec_safe_length (cexpr_list);
+	    if (nargs < minarg || nargs > maxarg)
 	      {
 		error_at (loc, "wrong number of arguments to %qs", name);
 		expr.set_error ();
@@ -13592,41 +13622,125 @@ c_parser_postfix_expression (c_parser *parser)
 	    tree type = TYPE_MAIN_VARIANT (TREE_TYPE (arg));
 	    if (!INTEGRAL_TYPE_P (type))
 	      {
-		error_at (loc, "%qs operand not an integral type", name);
+		error_at (arg_p->get_location (),
+			  "%qs operand not an integral type", name);
 		expr.set_error ();
 		break;
 	      }
 	    if (TREE_CODE (type) == ENUMERAL_TYPE)
 	      {
-		error_at (loc, "argument %u in call to function "
+		error_at (arg_p->get_location (),
+			  "argument %u in call to function "
 			  "%qs has enumerated type", 1, name);
 		expr.set_error ();
 		break;
 	      }
 	    if (TREE_CODE (type) == BOOLEAN_TYPE)
 	      {
-		error_at (loc, "argument %u in call to function "
+		error_at (arg_p->get_location (),
+			  "argument %u in call to function "
 			  "%qs has boolean type", 1, name);
 		expr.set_error ();
 		break;
 	      }
 	    if (!TYPE_UNSIGNED (type))
 	      {
-		error_at (loc, "argument 1 in call to function "
+		error_at (arg_p->get_location (),
+			  "argument 1 in call to function "
 			  "%qs has signed type", name);
 		expr.set_error ();
 		break;
 	      }
 	    if (ifn == IFN_BSWAP && (TYPE_PRECISION (type) % 8) != 0)
 	      {
-		error_at (loc, "precision %d of argument 1 to function "
+		error_at (arg_p->get_location (),
+			  "precision %d of argument 1 to function "
 			  "%qs is not a multiple of 8",
 			  TYPE_PRECISION (type), name);
 		expr.set_error ();
 		break;
 	      }
 	    arg = c_fully_fold (arg, false, NULL);
-	    expr.value = fold_build_builtin_bswapg_bitreverseg (loc, ifn, arg);
+	    if (ifn != IFN_BSWAP && ifn != IFN_BITREVERSE)
+	      {
+		arg_p = &(*cexpr_list)[1];
+		*arg_p = convert_lvalue_to_rvalue (loc, *arg_p, true, true);
+		tree arg2 = arg_p->value;
+		if (error_operand_p (arg2))
+		  {
+		    expr.set_error ();
+		    break;
+		  }
+		if (!comptypes_same_p (type,
+				       TYPE_MAIN_VARIANT (TREE_TYPE (arg2))))
+		  {
+		    error_at (loc, "arguments 1 and 2 to function %qs "
+				   "have different types %qT and %qT",
+			      name, type,
+			      TYPE_MAIN_VARIANT (TREE_TYPE (arg2)));
+		    expr.set_error ();
+		    break;
+		  }
+		arg2 = c_fully_fold (arg2, false, NULL);
+		tree arg3 = NULL_TREE;
+		if (nargs == 3)
+		  {
+		    arg_p = &(*cexpr_list)[2];
+		    *arg_p = convert_lvalue_to_rvalue (loc, *arg_p,
+						       true, true);
+		    arg3 = arg_p->value;
+		    if (error_operand_p (arg3))
+		      {
+			expr.set_error ();
+			break;
+		      }
+		    if (!POINTER_TYPE_P (TREE_TYPE (arg3)))
+		      {
+			error_at (arg_p->get_location (),
+				  "argument 3 to function %qs does not have "
+				  "pointer type", name);
+			expr.set_error ();
+			break;
+		      }
+		    tree htype = TREE_TYPE (TREE_TYPE (arg3));
+		    if (!comptypes_same_p (type, TYPE_MAIN_VARIANT (htype)))
+		      {
+			error_at (loc, "arguments 1 and 3 to function %qs "
+				       "have incompatible types %qT and %qT",
+				  name, type, TREE_TYPE (arg3));
+			expr.set_error ();
+			break;
+		      }
+		    if (TYPE_READONLY (htype))
+		      {
+			error_at (arg_p->get_location (),
+				  "argument 3 to function %qs has pointer to "
+				  "%qs type %qT",
+				  name, "const", TREE_TYPE (arg3));
+			expr.set_error ();
+			break;
+		      }
+		    if (TYPE_ATOMIC (htype))
+		      {
+			error_at (arg_p->get_location (),
+				  "argument 3 to function %qs "
+				  "has pointer to %qs type %qT",
+				  name, "_Atomic", TREE_TYPE (arg3));
+			expr.set_error ();
+			break;
+		      }
+		  }
+		if (ifn == IFN_CLMUL)
+		  expr.value = fold_build_builtin_clmulg (loc, arg, arg2,
+							  arg3);
+		else
+		  expr.value
+		    = fold_build_builtin_bitcompressg_bitexpandg (loc, ifn,
+								  arg, arg2);
+	      }
+	    else
+	      expr.value = fold_build_builtin_bswapg_bitreverseg (loc, ifn,
+								  arg);
 	    set_c_expr_source_range (&expr, loc, close_paren_loc);
 	    break;
 	  }
@@ -13838,7 +13952,7 @@ c_parser_postfix_expression_after_paren_type (c_parser *parser,
 	 restrict qualified or have a member with such a qualifier.
 	 const qualification is implicitly added.  */
       if (TYPE_QUALS (type_no_array)
-	  & (TYPE_QUAL_VOLATILE | TYPE_QUAL_RESTRICT | TYPE_QUAL_ATOMIC))
+	  .has (TYPE_QUAL_VOLATILE | TYPE_QUAL_RESTRICT | TYPE_QUAL_ATOMIC))
 	error_at (type_loc, "invalid qualifiers for %<constexpr%> object");
       else if (RECORD_OR_UNION_TYPE_P (type_no_array)
 	       && C_TYPE_FIELDS_NON_CONSTEXPR (type_no_array))
@@ -23723,7 +23837,7 @@ c_parser_omp_allocate (c_parser *parser)
 		 != get_identifier ("omp_allocator_handle_t"))
 	    {
 	      error_at (expr_loc,
-			"%<allocator%> clause allocator expression has type "
+			"%<allocator%> clause expression has type "
 			"%qT rather than %<omp_allocator_handle_t%>",
 			TREE_TYPE (allocator));
 	      allocator = NULL_TREE;

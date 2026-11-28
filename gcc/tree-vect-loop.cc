@@ -1983,18 +1983,30 @@ vect_analyze_loop_costing (loop_vec_info loop_vinfo,
    *DATAREFS.  */
 
 static opt_result
-vect_get_datarefs_in_loop (loop_p loop, basic_block *bbs,
+vect_get_datarefs_in_loop (loop_p loop,
+			   const vect_loop_form_info &loop_form_info,
 			   vec<data_reference_p> *datarefs)
 {
   for (unsigned i = 0; i < loop->num_nodes; i++)
-    for (gimple_stmt_iterator gsi = gsi_start_bb (bbs[i]);
+    for (gimple_stmt_iterator gsi = gsi_start_bb (loop_form_info.bbs[i]);
 	 !gsi_end_p (gsi); gsi_next (&gsi))
       {
 	gimple *stmt = gsi_stmt (gsi);
 	if (is_gimple_debug (stmt))
 	  continue;
-	opt_result res = vect_find_stmt_data_reference (loop, stmt, datarefs,
-							NULL, 0);
+
+	/* An uncounted loop doesn't have analyzed niters.  Don't record
+	   nowrap assumptions for it.
+	   ??? We could probably make this work by adding a virtual
+	   early-break exit that guards the type bound?  */
+	bool record_nowrap_assumptions = true;
+	if (!loop_form_info.number_of_iterations
+	    || chrec_contains_undetermined
+	    (loop_form_info.number_of_iterations))
+	  record_nowrap_assumptions = false;
+
+	opt_result res = vect_find_stmt_data_reference
+	  (loop, stmt, datarefs, NULL, 0, record_nowrap_assumptions);
 	if (!res)
 	  {
 	    if (is_gimple_call (stmt) && loop->safelen)
@@ -2077,8 +2089,10 @@ vect_build_assumptions (class loop *loop, vec_info_shared *shared,
       scev_combine_nowrap_bounds (&bound_min, bound);
     }
 
+  gcc_assert (!bound_min || niter_known);
+
   /* Build "NITER < BOUND_MIN".  */
-  if (niter_known && bound_min)
+  if (bound_min)
     {
       unsigned prec = MAX (TYPE_PRECISION (TREE_TYPE (niter)),
 			   TYPE_PRECISION (TREE_TYPE (bound_min)));
@@ -3027,7 +3041,7 @@ vect_analyze_loop (class loop *loop, gimple *loop_vectorized_call,
       return opt_loop_vec_info::propagate_failure (res);
     }
 
-  res = vect_get_datarefs_in_loop (loop, loop_form_info.bbs,
+  res = vect_get_datarefs_in_loop (loop, loop_form_info,
 				   &shared->datarefs);
   if (!res)
     {
@@ -5231,7 +5245,10 @@ vect_find_reusable_accumulator (loop_vec_info loop_vinfo,
 	  || !directly_supported_p (VECT_REDUC_INFO_CODE (reduc_info),
 				    intermediate_vectype)
 	  || !can_vec_extract (TYPE_MODE (prev_vectype),
-			       TYPE_MODE (intermediate_vectype)))
+			       TYPE_MODE (intermediate_vectype)).exists ()
+	  /* We could actually extract VLA vectors but bit_field_ref and
+	     friends aren't yet prepared for it.  */
+	  || !TYPE_VECTOR_SUBPARTS (intermediate_vectype).is_constant ())
 	return false;
       prev_vectype = intermediate_vectype;
     }
@@ -5291,10 +5308,8 @@ vect_create_partial_epilog (tree vec_def, tree vectype, code_helper code,
 	 an integer mode punning.  */
       tree dst1, dst2;
       gimple *epilog_stmt;
-      if (convert_optab_handler (vec_extract_optab,
-				 TYPE_MODE (TREE_TYPE (new_temp)),
-				 TYPE_MODE (vectype1))
-	  != CODE_FOR_nothing)
+      if (can_vec_extract (TYPE_MODE (TREE_TYPE (new_temp)),
+			   TYPE_MODE (vectype1)).exists ())
 	{
 	  /* Extract sub-vectors directly once vec_extract becomes
 	     a conversion optab.  */
@@ -5319,10 +5334,8 @@ vect_create_partial_epilog (tree vec_def, tree vectype, code_helper code,
 	     vector.  */
 	  tree eltype = build_nonstandard_integer_type (bitsize, 1);
 	  tree etype = build_vector_type (eltype, 2);
-	  gcc_assert (convert_optab_handler (vec_extract_optab,
-					     TYPE_MODE (etype),
-					     TYPE_MODE (eltype))
-		      != CODE_FOR_nothing);
+	  gcc_assert (can_vec_extract (TYPE_MODE (etype),
+				       TYPE_MODE (eltype)).exists ());
 	  tree tem = make_ssa_name (etype);
 	  epilog_stmt = gimple_build_assign (tem, VIEW_CONVERT_EXPR,
 					     build1 (VIEW_CONVERT_EXPR,
@@ -6900,7 +6913,7 @@ vectorizable_lane_reducing (loop_vec_info loop_vinfo, stmt_vec_info stmt_info,
 
   tree type = TREE_TYPE (gimple_assign_lhs (stmt));
 
-  if (!INTEGRAL_TYPE_P (type))
+  if (!INTEGRAL_TYPE_P (type) && !SCALAR_FLOAT_TYPE_P (type))
     return false;
 
   /* Do not try to vectorize bit-precision reductions.  */

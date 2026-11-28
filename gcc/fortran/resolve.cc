@@ -6109,10 +6109,10 @@ reset_array_ref_to_scalar (gfc_expr *expr, gfc_ref *array_ref)
       else
 	array_ref->u.ar.start[dim] = gfc_copy_expr (unity);
 
-      if (array_ref->u.ar.end[dim])
-	gfc_free_expr (array_ref->u.ar.end[dim]);
-      if (array_ref->u.ar.stride[dim])
-	gfc_free_expr (array_ref->u.ar.stride[dim]);
+      gfc_free_expr (array_ref->u.ar.end[dim]);
+      array_ref->u.ar.end[dim] = NULL;
+      gfc_free_expr (array_ref->u.ar.stride[dim]);
+      array_ref->u.ar.stride[dim] = NULL;
     }
   gfc_free_expr (unity);
 }
@@ -14339,6 +14339,9 @@ generate_component_assignments (gfc_code **code, gfc_namespace *ns)
 		    tmp_ns = (*code)->expr1->symtree->n.sym->ns;
 		  t1 = get_temp_from_expr ((*code)->expr1, tmp_ns);
 		  t1->symtree->n.sym->attr.artificial = 1;
+		  /* The temporary is a copy of the lhs, not a pointer.  */
+		  if (t1->rank == 0)
+		    t1->symtree->n.sym->attr.pointer = 0;
 		  temp_code = build_assignment (EXEC_ASSIGN,
 						t1, (*code)->expr1,
 				NULL, NULL, (*code)->loc);
@@ -16960,6 +16963,7 @@ gfc_resolve_finalizers (gfc_symbol* derived, bool *finalizable)
 			     " rank (%d) as %qs",
 			     list->proc_sym->name, &list->where, my_rank,
 			     i->proc_sym->name);
+		  list->proc_sym->refs++;
 		  goto error;
 		}
 	    }
@@ -18287,6 +18291,7 @@ resolve_component (gfc_component *c, gfc_symbol *sym)
 
   if (c->initializer && !sym->attr.vtype
       && !c->attr.pdt_kind && !c->attr.pdt_len
+      && !(sym->attr.pdt_template && c->ts.type == BT_REAL && c->ts.kind == 0)
       && !gfc_check_assign_symbol (sym, c, c->initializer))
     return false;
 

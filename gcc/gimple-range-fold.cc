@@ -761,7 +761,7 @@ fold_using_range::fold_stmt (vrange &r, gimple *s, fur_source &src, tree name)
     {
       prange &p = as_a <prange> (r);
       // Check to see if points_to should be set.
-      if (p.pt_unknown_p () && name && gimple_code (s) == GIMPLE_ASSIGN)
+      if (p.addr_unknown_p () && name && gimple_code (s) == GIMPLE_ASSIGN)
 	{
 	  tree rhs = gimple_assign_rhs1 (s);
 	  tree_code code = gimple_assign_rhs_code (s);
@@ -769,7 +769,7 @@ fold_using_range::fold_stmt (vrange &r, gimple *s, fur_source &src, tree name)
 	  if (code != SSA_NAME
 	      && get_gimple_rhs_class (code) == GIMPLE_SINGLE_RHS
 	      && TREE_CODE (rhs) == ADDR_EXPR)
-	    p.set_pt (rhs, true);
+	    p.set_addr (rhs, true);
 	  else
 	    {
 	      // If we couldn't find anything, try fold.
@@ -777,7 +777,7 @@ fold_using_range::fold_stmt (vrange &r, gimple *s, fur_source &src, tree name)
 	      rhs = gimple_fold_stmt_to_constant_1 (s, pta_valueize,
 						    pta_valueize);
 	      if (rhs && TREE_CODE (rhs) == ADDR_EXPR)
-		p.set_pt (rhs, true);
+		p.set_addr (rhs, true);
 	    }
 	}
     }
@@ -1429,7 +1429,6 @@ fold_using_range::range_of_phi (vrange &r, gphi *phi, fur_source &src)
   tree phi_def = gimple_phi_result (phi);
   tree type = gimple_range_type (phi);
   value_range arg_range (type);
-  value_range equiv_range (type);
   unsigned x;
 
   if (!type)
@@ -1439,7 +1438,6 @@ fold_using_range::range_of_phi (vrange &r, gphi *phi, fur_source &src)
   tree single_arg = NULL_TREE;
   bool seen_arg = false;
 
-  relation_oracle *oracle = &(src.query()->relation ());
   // Start with an empty range, unioning in each argument's range.
   r.set_undefined ();
   for (x = 0; x < gimple_phi_num_args (phi); x++)
@@ -1456,15 +1454,8 @@ fold_using_range::range_of_phi (vrange &r, gphi *phi, fur_source &src)
 
       if (!arg_range.undefined_p ())
 	{
+	  r.union_ (arg_range);
 	  // Register potential dependencies for stale value tracking.
-	  // Likewise, if the incoming PHI argument is equivalent to this
-	  // PHI definition, it provides no new info.  Accumulate these ranges
-	  // in case all arguments are equivalences.
-	  if (oracle->query (e, arg, phi_def) == VREL_EQ)
-	    equiv_range.union_(arg_range);
-	  else
-	    r.union_ (arg_range);
-
 	  if (gimple_range_ssa_p (arg) && src.gori_ssa ())
 	    src.gori_ssa ()->register_dependency (phi_def, arg);
 	}
@@ -1483,10 +1474,6 @@ fold_using_range::range_of_phi (vrange &r, gphi *phi, fur_source &src)
 	break;
     }
 
-  // If all arguments were equivalences, use the equivalence ranges as no
-  // arguments were processed.
-  if (r.undefined_p () && !equiv_range.undefined_p ())
-    r = equiv_range;
 
   // If the PHI boils down to a single effective argument, look at it.
   if (single_arg)
@@ -1520,8 +1507,8 @@ fold_using_range::range_of_phi (vrange &r, gphi *phi, fur_source &src)
 	    {
 	      prange &ptr = as_a <prange> (arg_range);
 	      // If it doesn't already point at something, set points to.
-	      if (ptr.pt_unknown_p () && TREE_CODE (single_arg) == ADDR_EXPR)
-		ptr.set_pt (single_arg, true);
+	      if (ptr.addr_unknown_p () && TREE_CODE (single_arg) == ADDR_EXPR)
+		ptr.set_addr (single_arg, true);
 	      r = ptr;
 	      return true;
 	    }
@@ -1951,9 +1938,9 @@ fur_source::register_outgoing_edges (gcond *s, irange &lhs_range,
   // if (a_2 < b_5)
   tree ssa1 = gimple_range_ssa_p (handler.operand1 ());
   tree ssa2 = gimple_range_ssa_p (handler.operand2 ());
-  value_range r1,r2;
   if (ssa1 && ssa2)
     {
+      value_range r1,r2;
       r1.set_varying (TREE_TYPE (ssa1));
       r2.set_varying (TREE_TYPE (ssa2));
       if (e0)
@@ -1994,12 +1981,19 @@ fur_source::register_outgoing_edges (gcond *s, irange &lhs_range,
       value_range r (TREE_TYPE (name));
       if (ssa1 && ssa2)
 	{
-	  r1.set_varying (TREE_TYPE (ssa1));
-	  r2.set_varying (TREE_TYPE (ssa2));
 	  if (e0 && gori ()->edge_range_p (r, e0, name, *m_query)
 	      && !r.undefined_p ()
 	      && !r.varying_p ())
 	    {
+	      value_range r1,r2;
+	      r1.set_varying (TREE_TYPE (ssa1));
+	      r2.set_varying (TREE_TYPE (ssa2));
+	      if (!gori ()->edge_range_p (r1, e0, ssa1, *m_query)
+		  || r1.undefined_p ())
+		r1.set_varying (TREE_TYPE (ssa1));
+	      if (!gori ()->edge_range_p (r2, e0, ssa2, *m_query)
+		  || r2.undefined_p ())
+		r2.set_varying (TREE_TYPE (ssa2));
 	      relation_kind relation = handler.op1_op2_relation (r, r1, r2);
 	      if (relation != VREL_VARYING)
 		register_relation (e0, relation, ssa1, ssa2);
@@ -2008,6 +2002,15 @@ fur_source::register_outgoing_edges (gcond *s, irange &lhs_range,
 	      && !r.undefined_p ()
 	      && !r.varying_p ())
 	    {
+	      value_range r1,r2;
+	      r1.set_varying (TREE_TYPE (ssa1));
+	      r2.set_varying (TREE_TYPE (ssa2));
+	      if (!gori ()->edge_range_p (r1, e1, ssa1, *m_query)
+		  || r1.undefined_p ())
+		r1.set_varying (TREE_TYPE (ssa1));
+	      if (!gori ()->edge_range_p (r2, e1, ssa2, *m_query)
+		  || r2.undefined_p ())
+		r2.set_varying (TREE_TYPE (ssa2));
 	      relation_kind relation = handler.op1_op2_relation (r, r1, r2);
 	      if (relation != VREL_VARYING)
 		register_relation (e1, relation, ssa1, ssa2);

@@ -83,6 +83,26 @@
 
   UNSPEC_VFFMA
 
+  UNSPEC_VQWDOTA_SS
+  UNSPEC_VQWDOTA_SU
+  UNSPEC_VQWDOTA_US
+  UNSPEC_VQWDOTA_UU
+  UNSPEC_VFQWDOTA_E4M3_E4M3
+  UNSPEC_VFQWDOTA_E4M3_E5M2
+  UNSPEC_VFQWDOTA_E5M2_E4M3
+  UNSPEC_VFQWDOTA_E5M2_E5M2
+  UNSPEC_VQWBDOTA_SS
+  UNSPEC_VQWBDOTA_SU
+  UNSPEC_VQWBDOTA_US
+  UNSPEC_VQWBDOTA_UU
+  UNSPEC_VFQWBDOTA_E4M3_E4M3
+  UNSPEC_VFQWBDOTA_E4M3_E5M2
+  UNSPEC_VFQWBDOTA_E5M2_E4M3
+  UNSPEC_VFQWBDOTA_E5M2_E5M2
+  UNSPEC_VFWDOTA
+  UNSPEC_VFWBDOTA
+  UNSPEC_VFBDOTA
+
   UNSPEC_VFMAX
   UNSPEC_VFMIN
 
@@ -1354,17 +1374,17 @@
   (RVVM8DF "TARGET_VECTOR_ELEN_FP_64") (RVVM4DF "TARGET_VECTOR_ELEN_FP_64")
   (RVVM2DF "TARGET_VECTOR_ELEN_FP_64") (RVVM1DF "TARGET_VECTOR_ELEN_FP_64")
 
-  (V1SF "riscv_vector::vls_mode_valid_p (V1SFmode) && TARGET_VECTOR_ELEN_FP_16 && TARGET_VECTOR_ELEN_FP_32")
-  (V2SF "riscv_vector::vls_mode_valid_p (V2SFmode) && TARGET_VECTOR_ELEN_FP_16 && TARGET_VECTOR_ELEN_FP_32")
-  (V4SF "riscv_vector::vls_mode_valid_p (V4SFmode) && TARGET_VECTOR_ELEN_FP_16 && TARGET_VECTOR_ELEN_FP_32")
-  (V8SF "riscv_vector::vls_mode_valid_p (V8SFmode) && TARGET_VECTOR_ELEN_FP_16 && TARGET_VECTOR_ELEN_FP_32")
-  (V16SF "riscv_vector::vls_mode_valid_p (V16SFmode) && TARGET_VECTOR_ELEN_FP_16 && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 64")
-  (V32SF "riscv_vector::vls_mode_valid_p (V32SFmode) && TARGET_VECTOR_ELEN_FP_16 && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 128")
-  (V64SF "riscv_vector::vls_mode_valid_p (V64SFmode) && TARGET_VECTOR_ELEN_FP_16 && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 256")
-  (V128SF "riscv_vector::vls_mode_valid_p (V128SFmode) && TARGET_VECTOR_ELEN_FP_16 && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 512")
-  (V256SF "riscv_vector::vls_mode_valid_p (V256SFmode) && TARGET_VECTOR_ELEN_FP_16 && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 1024")
-  (V512SF "riscv_vector::vls_mode_valid_p (V512SFmode) && TARGET_VECTOR_ELEN_FP_16 && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 2048")
-  (V1024SF "riscv_vector::vls_mode_valid_p (V1024SFmode) && TARGET_VECTOR_ELEN_FP_16 && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 4096")
+  (V1SF "riscv_vector::vls_mode_valid_p (V1SFmode) && TARGET_ZVFH && TARGET_VECTOR_ELEN_FP_32")
+  (V2SF "riscv_vector::vls_mode_valid_p (V2SFmode) && TARGET_ZVFH && TARGET_VECTOR_ELEN_FP_32")
+  (V4SF "riscv_vector::vls_mode_valid_p (V4SFmode) && TARGET_ZVFH && TARGET_VECTOR_ELEN_FP_32")
+  (V8SF "riscv_vector::vls_mode_valid_p (V8SFmode) && TARGET_ZVFH && TARGET_VECTOR_ELEN_FP_32")
+  (V16SF "riscv_vector::vls_mode_valid_p (V16SFmode) && TARGET_ZVFH && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 64")
+  (V32SF "riscv_vector::vls_mode_valid_p (V32SFmode) && TARGET_ZVFH && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 128")
+  (V64SF "riscv_vector::vls_mode_valid_p (V64SFmode) && TARGET_ZVFH && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 256")
+  (V128SF "riscv_vector::vls_mode_valid_p (V128SFmode) && TARGET_ZVFH && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 512")
+  (V256SF "riscv_vector::vls_mode_valid_p (V256SFmode) && TARGET_ZVFH && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 1024")
+  (V512SF "riscv_vector::vls_mode_valid_p (V512SFmode) && TARGET_ZVFH && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 2048")
+  (V1024SF "riscv_vector::vls_mode_valid_p (V1024SFmode) && TARGET_ZVFH && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 4096")
   (V1DF "riscv_vector::vls_mode_valid_p (V1DFmode) && TARGET_VECTOR_ELEN_FP_64")
   (V2DF "riscv_vector::vls_mode_valid_p (V2DFmode) && TARGET_VECTOR_ELEN_FP_64")
   (V4DF "riscv_vector::vls_mode_valid_p (V4DFmode) && TARGET_VECTOR_ELEN_FP_64")
@@ -1470,6 +1490,84 @@
   (V128DF "riscv_vector::vls_mode_valid_p (V128DFmode) && TARGET_VECTOR_ELEN_FP_64 && TARGET_MIN_VLEN >= 1024")
   (V256DF "riscv_vector::vls_mode_valid_p (V256DFmode) && TARGET_VECTOR_ELEN_FP_64 && TARGET_MIN_VLEN >= 2048")
   (V512DF "riscv_vector::vls_mode_valid_p (V512DFmode) && TARGET_VECTOR_ELEN_FP_64 && TARGET_MIN_VLEN >= 4096")
+])
+
+;; Scalable integer modes with 8-bit elements.
+(define_mode_iterator VDOT_QI [
+  RVVM8QI RVVM4QI RVVM2QI RVVM1QI RVVMF2QI RVVMF4QI
+  (RVVMF8QI "TARGET_VECTOR_ELEN_64")
+])
+
+;; Dot products accept source LMULs through m8 and accumulate into m1.
+;; VQEXTI with V_QUAD_TRUNC cannot express the m4 and m8 source modes.
+(define_mode_iterator VI_ZVQWDOTA [
+  (VDOT_QI "TARGET_ZVQWDOTA8I")
+  (RVVM8HI "TARGET_ZVQWDOTA16I && TARGET_VECTOR_ELEN_64")
+  (RVVM4HI "TARGET_ZVQWDOTA16I && TARGET_VECTOR_ELEN_64")
+  (RVVM2HI "TARGET_ZVQWDOTA16I && TARGET_VECTOR_ELEN_64")
+  (RVVM1HI "TARGET_ZVQWDOTA16I && TARGET_VECTOR_ELEN_64")
+  (RVVMF2HI "TARGET_ZVQWDOTA16I && TARGET_VECTOR_ELEN_64")
+  (RVVMF4HI "TARGET_ZVQWDOTA16I && TARGET_VECTOR_ELEN_64")
+])
+
+;; Scalable integer accumulator modes for batched dot products.
+(define_mode_iterator VI_ZVQWBDOTA [
+  (RVVM8SI "TARGET_ZVQWBDOTA8I")
+  (RVVM4SI "TARGET_ZVQWBDOTA8I")
+  (RVVM2SI "TARGET_ZVQWBDOTA8I")
+  (RVVM1SI "TARGET_ZVQWBDOTA8I")
+  (RVVM8DI "TARGET_ZVQWBDOTA16I && TARGET_VECTOR_ELEN_64")
+  (RVVM4DI "TARGET_ZVQWBDOTA16I && TARGET_VECTOR_ELEN_64")
+  (RVVM2DI "TARGET_ZVQWBDOTA16I && TARGET_VECTOR_ELEN_64")
+  (RVVM1DI "TARGET_ZVQWBDOTA16I && TARGET_VECTOR_ELEN_64")
+])
+
+;; Scalable single-precision modes with nonfractional LMUL.
+(define_mode_iterator VF_S_NOFRAC [
+  (RVVM8SF "TARGET_VECTOR_ELEN_FP_32")
+  (RVVM4SF "TARGET_VECTOR_ELEN_FP_32")
+  (RVVM2SF "TARGET_VECTOR_ELEN_FP_32")
+  (RVVM1SF "TARGET_VECTOR_ELEN_FP_32")
+])
+
+;; Quadruple the element width and use LMUL=1.
+(define_mode_attr V_QUAD_EXT_LMUL1 [
+  (RVVMF8QI "RVVM1SI")
+  (RVVMF4QI "RVVM1SI")
+  (RVVMF2QI "RVVM1SI")
+  (RVVM1QI "RVVM1SI")
+  (RVVM2QI "RVVM1SI")
+  (RVVM4QI "RVVM1SI")
+  (RVVM8QI "RVVM1SI")
+  (RVVMF4HI "RVVM1DI")
+  (RVVMF2HI "RVVM1DI")
+  (RVVM1HI "RVVM1DI")
+  (RVVM2HI "RVVM1DI")
+  (RVVM4HI "RVVM1DI")
+  (RVVM8HI "RVVM1DI")
+])
+
+;; Quarter the element width and select a fixed register-group size.
+(define_mode_attr V_QUAD_TRUNC_LMUL1 [
+  (RVVM1SI "RVVM1QI")
+  (RVVM2SI "RVVM1QI")
+  (RVVM4SI "RVVM1QI")
+  (RVVM8SI "RVVM1QI")
+  (RVVM1DI "RVVM1HI")
+  (RVVM2DI "RVVM1HI")
+  (RVVM4DI "RVVM1HI")
+  (RVVM8DI "RVVM1HI")
+])
+
+(define_mode_attr V_QUAD_TRUNC_LMUL8 [
+  (RVVM1SI "RVVM8QI")
+  (RVVM2SI "RVVM8QI")
+  (RVVM4SI "RVVM8QI")
+  (RVVM8SI "RVVM8QI")
+  (RVVM1DI "RVVM8HI")
+  (RVVM2DI "RVVM8HI")
+  (RVVM4DI "RVVM8HI")
+  (RVVM8DI "RVVM8HI")
 ])
 
 (define_mode_iterator VOEXTI [
@@ -1768,6 +1866,13 @@
 ])
 
 (define_mode_attr V_EXT_LMUL1 [
+  (RVVMF4BF "RVVM1SF")
+  (RVVMF2BF "RVVM1SF")
+  (RVVM1BF "RVVM1SF")
+  (RVVM2BF "RVVM1SF")
+  (RVVM4BF "RVVM1SF")
+  (RVVM8BF "RVVM1SF")
+
   (RVVM8QI "RVVM1HI") (RVVM4QI "RVVM1HI") (RVVM2QI "RVVM1HI") (RVVM1QI "RVVM1HI") (RVVMF2QI "RVVM1HI") (RVVMF4QI "RVVM1HI") (RVVMF8QI "RVVM1HI")
 
   (RVVM8HI "RVVM1SI") (RVVM4HI "RVVM1SI") (RVVM2HI "RVVM1SI") (RVVM1HI "RVVM1SI") (RVVMF2HI "RVVM1SI") (RVVMF4HI "RVVM1SI")
@@ -5430,6 +5535,34 @@
 
 (define_int_iterator VFCVTS [UNSPEC_VFCVT UNSPEC_UNSIGNED_VFCVT])
 
+(define_int_iterator ZVQWDOT [
+  UNSPEC_VQWDOTA_SS
+  UNSPEC_VQWDOTA_SU
+  UNSPEC_VQWDOTA_US
+  UNSPEC_VQWDOTA_UU
+])
+
+(define_int_iterator ZVFQWDOT [
+  UNSPEC_VFQWDOTA_E4M3_E4M3
+  UNSPEC_VFQWDOTA_E4M3_E5M2
+  UNSPEC_VFQWDOTA_E5M2_E4M3
+  UNSPEC_VFQWDOTA_E5M2_E5M2
+])
+
+(define_int_iterator ZVQWBDOT [
+  UNSPEC_VQWBDOTA_SS
+  UNSPEC_VQWBDOTA_SU
+  UNSPEC_VQWBDOTA_US
+  UNSPEC_VQWBDOTA_UU
+])
+
+(define_int_iterator ZVFQWBDOT [
+  UNSPEC_VFQWBDOTA_E4M3_E4M3
+  UNSPEC_VFQWBDOTA_E4M3_E5M2
+  UNSPEC_VFQWBDOTA_E5M2_E4M3
+  UNSPEC_VFQWBDOTA_E5M2_E5M2
+])
+
 (define_int_attr order [
   (UNSPEC_ORDERED "o") (UNSPEC_UNORDERED "u")
   (UNSPEC_REDUC_SUM_ORDERED "o") (UNSPEC_REDUC_SUM_UNORDERED "u")
@@ -5442,6 +5575,64 @@
 		       (UNSPEC_VNCLIP "") (UNSPEC_VNCLIPU "u")
 		       (UNSPEC_VFCVT "") (UNSPEC_UNSIGNED_VFCVT "u")
 		       (UNSPEC_SF_VFNRCLIP "") (UNSPEC_SF_VFNRCLIPU "u")])
+
+(define_int_attr dot_name [
+  (UNSPEC_VQWDOTA_SS "vqwdota_ss")
+  (UNSPEC_VQWDOTA_SU "vqwdota_su")
+  (UNSPEC_VQWDOTA_US "vqwdota_us")
+  (UNSPEC_VQWDOTA_UU "vqwdota_uu")
+  (UNSPEC_VFQWDOTA_E4M3_E4M3 "vfqwdota_e4m3_e4m3")
+  (UNSPEC_VFQWDOTA_E4M3_E5M2 "vfqwdota_e4m3_e5m2")
+  (UNSPEC_VFQWDOTA_E5M2_E4M3 "vfqwdota_e5m2_e4m3")
+  (UNSPEC_VFQWDOTA_E5M2_E5M2 "vfqwdota_e5m2_e5m2")
+  (UNSPEC_VQWBDOTA_SS "vqwbdota_ss")
+  (UNSPEC_VQWBDOTA_SU "vqwbdota_su")
+  (UNSPEC_VQWBDOTA_US "vqwbdota_us")
+  (UNSPEC_VQWBDOTA_UU "vqwbdota_uu")
+  (UNSPEC_VFQWBDOTA_E4M3_E4M3 "vfqwbdota_e4m3_e4m3")
+  (UNSPEC_VFQWBDOTA_E4M3_E5M2 "vfqwbdota_e4m3_e5m2")
+  (UNSPEC_VFQWBDOTA_E5M2_E4M3 "vfqwbdota_e5m2_e4m3")
+  (UNSPEC_VFQWBDOTA_E5M2_E5M2 "vfqwbdota_e5m2_e5m2")
+])
+
+(define_int_attr dot_asm [
+  (UNSPEC_VQWDOTA_SS "vqwdotas")
+  (UNSPEC_VQWDOTA_SU "vqwdotas")
+  (UNSPEC_VQWDOTA_US "vqwdotau")
+  (UNSPEC_VQWDOTA_UU "vqwdotau")
+  (UNSPEC_VFQWDOTA_E4M3_E4M3 "vfqwdota")
+  (UNSPEC_VFQWDOTA_E4M3_E5M2 "vfqwdota")
+  (UNSPEC_VFQWDOTA_E5M2_E4M3 "vfqwdota.alt")
+  (UNSPEC_VFQWDOTA_E5M2_E5M2 "vfqwdota.alt")
+  (UNSPEC_VQWBDOTA_SS "vqwbdotas")
+  (UNSPEC_VQWBDOTA_SU "vqwbdotas")
+  (UNSPEC_VQWBDOTA_US "vqwbdotau")
+  (UNSPEC_VQWBDOTA_UU "vqwbdotau")
+  (UNSPEC_VFQWBDOTA_E4M3_E4M3 "vfqwbdota")
+  (UNSPEC_VFQWBDOTA_E4M3_E5M2 "vfqwbdota")
+  (UNSPEC_VFQWBDOTA_E5M2_E4M3 "vfqwbdota.alt")
+  (UNSPEC_VFQWBDOTA_E5M2_E5M2 "vfqwbdota.alt")
+])
+
+(define_int_attr dot_altfmt [
+  (UNSPEC_VQWDOTA_SS "ALTFMT_ALT")
+  (UNSPEC_VQWDOTA_SU "ALTFMT_NONE")
+  (UNSPEC_VQWDOTA_US "ALTFMT_ALT")
+  (UNSPEC_VQWDOTA_UU "ALTFMT_NONE")
+  (UNSPEC_VFQWDOTA_E4M3_E4M3 "ALTFMT_NONE")
+  (UNSPEC_VFQWDOTA_E4M3_E5M2 "ALTFMT_ALT")
+  (UNSPEC_VFQWDOTA_E5M2_E4M3 "ALTFMT_NONE")
+  (UNSPEC_VFQWDOTA_E5M2_E5M2 "ALTFMT_ALT")
+  (UNSPEC_VQWBDOTA_SS "ALTFMT_ALT")
+  (UNSPEC_VQWBDOTA_SU "ALTFMT_NONE")
+  (UNSPEC_VQWBDOTA_US "ALTFMT_ALT")
+  (UNSPEC_VQWBDOTA_UU "ALTFMT_NONE")
+  (UNSPEC_VFQWBDOTA_E4M3_E4M3 "ALTFMT_NONE")
+  (UNSPEC_VFQWBDOTA_E4M3_E5M2 "ALTFMT_ALT")
+  (UNSPEC_VFQWBDOTA_E5M2_E4M3 "ALTFMT_NONE")
+  (UNSPEC_VFQWBDOTA_E5M2_E5M2 "ALTFMT_ALT")
+])
+
 (define_int_attr sat_op [(UNSPEC_VAADDU "aaddu") (UNSPEC_VAADD "aadd")
 			 (UNSPEC_VASUBU "asubu") (UNSPEC_VASUB "asub")
 			 (UNSPEC_VSMUL "smul") (UNSPEC_VSSRL "ssrl")
@@ -6396,190 +6587,6 @@
   (V128DF "v64df")
   (V256DF "v128df")
   (V512DF "v256df")
-])
-
-(define_mode_iterator VLS_HAS_QUARTER [
-  (V4QI "riscv_vector::vls_mode_valid_p (V4QImode)")
-  (V8QI "riscv_vector::vls_mode_valid_p (V8QImode)")
-  (V16QI "riscv_vector::vls_mode_valid_p (V16QImode)")
-  (V4HI "riscv_vector::vls_mode_valid_p (V4HImode)")
-  (V8HI "riscv_vector::vls_mode_valid_p (V8HImode)")
-  (V16HI "riscv_vector::vls_mode_valid_p (V16HImode)")
-  (V4SI "riscv_vector::vls_mode_valid_p (V4SImode)")
-  (V8SI "riscv_vector::vls_mode_valid_p (V8SImode)")
-  (V16SI "riscv_vector::vls_mode_valid_p (V16SImode) && TARGET_MIN_VLEN >= 64")
-  (V4DI "riscv_vector::vls_mode_valid_p (V4DImode) && TARGET_VECTOR_ELEN_64")
-  (V8DI "riscv_vector::vls_mode_valid_p (V8DImode) && TARGET_VECTOR_ELEN_64 && TARGET_MIN_VLEN >= 64")
-  (V16DI "riscv_vector::vls_mode_valid_p (V16DImode) && TARGET_VECTOR_ELEN_64 && TARGET_MIN_VLEN >= 128")
-  (V4SF "riscv_vector::vls_mode_valid_p (V4SFmode) && TARGET_VECTOR_ELEN_FP_32")
-  (V8SF "riscv_vector::vls_mode_valid_p (V8SFmode) && TARGET_VECTOR_ELEN_FP_32")
-  (V16SF "riscv_vector::vls_mode_valid_p (V16SFmode) && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 64")
-  (V4DF "riscv_vector::vls_mode_valid_p (V4DFmode) && TARGET_VECTOR_ELEN_FP_64")
-  (V8DF "riscv_vector::vls_mode_valid_p (V8DFmode) && TARGET_VECTOR_ELEN_FP_64 && TARGET_MIN_VLEN >= 64")
-  (V16DF "riscv_vector::vls_mode_valid_p (V16DFmode) && TARGET_VECTOR_ELEN_FP_64 && TARGET_MIN_VLEN >= 128")
-  (V32QI "riscv_vector::vls_mode_valid_p (V32QImode)")
-  (V64QI "riscv_vector::vls_mode_valid_p (V64QImode) && TARGET_MIN_VLEN >= 64")
-  (V128QI "riscv_vector::vls_mode_valid_p (V128QImode) && TARGET_MIN_VLEN >= 128")
-  (V256QI "riscv_vector::vls_mode_valid_p (V256QImode) && TARGET_MIN_VLEN >= 256")
-  (V512QI "riscv_vector::vls_mode_valid_p (V512QImode) && TARGET_MIN_VLEN >= 512")
-  (V1024QI "riscv_vector::vls_mode_valid_p (V1024QImode) && TARGET_MIN_VLEN >= 1024")
-  (V2048QI "riscv_vector::vls_mode_valid_p (V2048QImode) && TARGET_MIN_VLEN >= 2048")
-  (V4096QI "riscv_vector::vls_mode_valid_p (V4096QImode) && TARGET_MIN_VLEN >= 4096")
-  (V32HI "riscv_vector::vls_mode_valid_p (V32HImode) && TARGET_MIN_VLEN >= 64")
-  (V64HI "riscv_vector::vls_mode_valid_p (V64HImode) && TARGET_MIN_VLEN >= 128")
-  (V128HI "riscv_vector::vls_mode_valid_p (V128HImode) && TARGET_MIN_VLEN >= 256")
-  (V256HI "riscv_vector::vls_mode_valid_p (V256HImode) && TARGET_MIN_VLEN >= 512")
-  (V512HI "riscv_vector::vls_mode_valid_p (V512HImode) && TARGET_MIN_VLEN >= 1024")
-  (V1024HI "riscv_vector::vls_mode_valid_p (V1024HImode) && TARGET_MIN_VLEN >= 2048")
-  (V2048HI "riscv_vector::vls_mode_valid_p (V2048HImode) && TARGET_MIN_VLEN >= 4096")
-  (V32SI "riscv_vector::vls_mode_valid_p (V32SImode) && TARGET_MIN_VLEN >= 128")
-  (V64SI "riscv_vector::vls_mode_valid_p (V64SImode) && TARGET_MIN_VLEN >= 256")
-  (V128SI "riscv_vector::vls_mode_valid_p (V128SImode) && TARGET_MIN_VLEN >= 512")
-  (V256SI "riscv_vector::vls_mode_valid_p (V256SImode) && TARGET_MIN_VLEN >= 1024")
-  (V512SI "riscv_vector::vls_mode_valid_p (V512SImode) && TARGET_MIN_VLEN >= 2048")
-  (V1024SI "riscv_vector::vls_mode_valid_p (V1024SImode) && TARGET_MIN_VLEN >= 4096")
-  (V32DI "riscv_vector::vls_mode_valid_p (V32DImode) && TARGET_VECTOR_ELEN_64 && TARGET_MIN_VLEN >= 256")
-  (V64DI "riscv_vector::vls_mode_valid_p (V64DImode) && TARGET_VECTOR_ELEN_64 && TARGET_MIN_VLEN >= 512")
-  (V128DI "riscv_vector::vls_mode_valid_p (V128DImode) && TARGET_VECTOR_ELEN_64 && TARGET_MIN_VLEN >= 1024")
-  (V256DI "riscv_vector::vls_mode_valid_p (V256DImode) && TARGET_VECTOR_ELEN_64 && TARGET_MIN_VLEN >= 2048")
-  (V512DI "riscv_vector::vls_mode_valid_p (V512DImode) && TARGET_VECTOR_ELEN_64 && TARGET_MIN_VLEN >= 4096")
-  (V32SF "riscv_vector::vls_mode_valid_p (V32SFmode) && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 128")
-  (V64SF "riscv_vector::vls_mode_valid_p (V64SFmode) && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 256")
-  (V128SF "riscv_vector::vls_mode_valid_p (V128SFmode) && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 512")
-  (V256SF "riscv_vector::vls_mode_valid_p (V256SFmode) && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 1024")
-  (V512SF "riscv_vector::vls_mode_valid_p (V512SFmode) && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 2048")
-  (V1024SF "riscv_vector::vls_mode_valid_p (V1024SFmode) && TARGET_VECTOR_ELEN_FP_32 && TARGET_MIN_VLEN >= 4096")
-  (V32DF "riscv_vector::vls_mode_valid_p (V32DFmode) && TARGET_VECTOR_ELEN_FP_64 && TARGET_MIN_VLEN >= 256")
-  (V64DF "riscv_vector::vls_mode_valid_p (V64DFmode) && TARGET_VECTOR_ELEN_FP_64 && TARGET_MIN_VLEN >= 512")
-  (V128DF "riscv_vector::vls_mode_valid_p (V128DFmode) && TARGET_VECTOR_ELEN_FP_64 && TARGET_MIN_VLEN >= 1024")
-  (V256DF "riscv_vector::vls_mode_valid_p (V256DFmode) && TARGET_VECTOR_ELEN_FP_64 && TARGET_MIN_VLEN >= 2048")
-  (V512DF "riscv_vector::vls_mode_valid_p (V512DFmode) && TARGET_VECTOR_ELEN_FP_64 && TARGET_MIN_VLEN >= 4096")
-])
-
-(define_mode_attr VLS_QUARTER [
-  (V4QI "V1QI")
-  (V8QI "V2QI")
-  (V16QI "V4QI")
-  (V32QI "V8QI")
-  (V64QI "V16QI")
-  (V128QI "V32QI")
-  (V256QI "V64QI")
-  (V512QI "V128QI")
-  (V1024QI "V256QI")
-  (V2048QI "V512QI")
-  (V4096QI "V1024QI")
-
-  (V4HI "V1HI")
-  (V8HI "V2HI")
-  (V16HI "V4HI")
-  (V32HI "V8HI")
-  (V64HI "V16HI")
-  (V128HI "V32HI")
-  (V256HI "V64HI")
-  (V512HI "V128HI")
-  (V1024HI "V256HI")
-  (V2048HI "V512HI")
-
-  (V4SI "V1SI")
-  (V8SI "V2SI")
-  (V16SI "V4SI")
-  (V32SI "V8SI")
-  (V64SI "V16SI")
-  (V128SI "V32SI")
-  (V256SI "V64SI")
-  (V512SI "V128SI")
-  (V1024SI "V256SI")
-
-  (V4DI "V1DI")
-  (V8DI "V2DI")
-  (V16DI "V4DI")
-  (V32DI "V8DI")
-  (V64DI "V16DI")
-  (V128DI "V32DI")
-  (V256DI "V64DI")
-  (V512DI "V128DI")
-
-  (V4SF "V1SF")
-  (V8SF "V2SF")
-  (V16SF "V4SF")
-  (V32SF "V8SF")
-  (V64SF "V16SF")
-  (V128SF "V32SF")
-  (V256SF "V64SF")
-  (V512SF "V128SF")
-  (V1024SF "V256SF")
-
-  (V4DF "V1DF")
-  (V8DF "V2DF")
-  (V16DF "V4DF")
-  (V32DF "V8DF")
-  (V64DF "V16DF")
-  (V128DF "V32DF")
-  (V256DF "V64DF")
-  (V512DF "V128DF")
-])
-
-(define_mode_attr vls_quarter [
-  (V4QI "v1qi")
-  (V8QI "v2qi")
-  (V16QI "v4qi")
-  (V32QI "v8qi")
-  (V64QI "v16qi")
-  (V128QI "v32qi")
-  (V256QI "v64qi")
-  (V512QI "v128qi")
-  (V1024QI "v256qi")
-  (V2048QI "v512qi")
-  (V4096QI "v1024qi")
-
-  (V4HI "v1hi")
-  (V8HI "v2hi")
-  (V16HI "v4hi")
-  (V32HI "v8hi")
-  (V64HI "v16hi")
-  (V128HI "v32hi")
-  (V256HI "v64hi")
-  (V512HI "v128hi")
-  (V1024HI "v256hi")
-  (V2048HI "v512hi")
-
-  (V4SI "v1si")
-  (V8SI "v2si")
-  (V16SI "v4si")
-  (V32SI "v8si")
-  (V64SI "v16si")
-  (V128SI "v32si")
-  (V256SI "v64si")
-  (V512SI "v128si")
-  (V1024SI "v256si")
-
-  (V4DI "v1di")
-  (V8DI "v2di")
-  (V16DI "v4di")
-  (V32DI "v8di")
-  (V64DI "v16di")
-  (V128DI "v32di")
-  (V256DI "v64di")
-  (V512DI "v128di")
-
-  (V4SF "v1sf")
-  (V8SF "v2sf")
-  (V16SF "v4sf")
-  (V32SF "v8sf")
-  (V64SF "v16sf")
-  (V128SF "v32sf")
-  (V256SF "v64sf")
-  (V512SF "v128sf")
-  (V1024SF "v256sf")
-
-  (V4DF "v1df")
-  (V8DF "v2df")
-  (V16DF "v4df")
-  (V32DF "v8df")
-  (V64DF "v16df")
-  (V128DF "v32df")
-  (V256DF "v64df")
-  (V512DF "v128df")
 ])
 
 (define_mode_iterator SF_VSI [

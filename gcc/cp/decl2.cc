@@ -2150,6 +2150,12 @@ cplus_decl_attributes (tree *decl, tree attributes, int flags)
     {
       if (check_for_bare_parameter_packs (attributes))
 	return;
+
+      /* Ask the target now rather than leaving it to decl_attributes below:
+	 a target that adds an attribute of its own in reaction to one of
+	 these would never see the ones we are about to splice out.  */
+      targetm.insert_attributes (STRIP_TEMPLATE (*decl), &attributes);
+
       late_attrs = splice_template_attributes (&attributes, *decl);
     }
 
@@ -2667,7 +2673,9 @@ maybe_make_one_only (tree decl)
   if (! flag_weak)
     return;
 
-  gcc_checking_assert (!consteval_only_p (decl));
+  /* Don't output reflection variables.  */
+  if (consteval_only_p (decl))
+    return;
 
   /* We can't set DECL_COMDAT on functions, or cp_finish_file will think
      we can get away with not emitting them if they aren't used.  We need
@@ -2825,7 +2833,9 @@ var_finalized_p (tree var)
 void
 mark_needed (tree decl)
 {
-  gcc_checking_assert (!consteval_only_p (decl));
+  /* Don't output reflection variables.  */
+  if (consteval_only_p (decl))
+    return;
 
   TREE_USED (decl) = 1;
   if (TREE_CODE (decl) == FUNCTION_DECL)
@@ -6115,16 +6125,17 @@ c_parse_final_cleanups (void)
 	reconsider = true;
     }
 
-  if (flag_contracts)
-    {
-      emit_contract_wrapper_func (/*done*/true);
-      maybe_emit_violation_handler_wrappers ();
-    }
-
   /* All templates have been instantiated.  */
   at_eof = 2;
 
   void *module_cookie = finish_module_processing (parse_in);
+
+  if (flag_contracts)
+    {
+      /* Keep these out of the module to avoid duplicate definitions.  */
+      emit_contract_wrapper_func (/*done*/true);
+      maybe_emit_violation_handler_wrappers ();
+    }
 
   lower_var_init ();
 

@@ -3573,10 +3573,7 @@ duplicate_decls (tree newdecl, tree olddecl, bool hiding, bool was_hidden)
 	  if (DECL_ONE_ONLY (newdecl))
 	    {
 	      struct symtab_node *oldsym, *newsym;
-	      if (TREE_CODE (olddecl) == FUNCTION_DECL)
-		oldsym = cgraph_node::get_create (olddecl);
-	      else
-		oldsym = varpool_node::get_create (olddecl);
+	      oldsym = symtab_node::get_create (olddecl);
 	      newsym = symtab_node::get (newdecl);
 	      oldsym->set_comdat_group (newsym->get_comdat_group ());
 	    }
@@ -3596,6 +3593,14 @@ duplicate_decls (tree newdecl, tree olddecl, bool hiding, bool was_hidden)
   /* NEWDECL contains the merged attribute lists.
      Update OLDDECL to be the same.  */
   DECL_ATTRIBUTES (olddecl) = DECL_ATTRIBUTES (newdecl);
+
+  /* NEWDECL's TLS model was chosen for NEWDECL alone, which may not have
+     been weak until merge_weak.  */
+  if (VAR_P (olddecl)
+      && CP_DECL_THREAD_LOCAL_P (olddecl)
+      && DECL_WEAK (olddecl)
+      && !processing_template_decl)
+    weak_decl_tls_model (olddecl);
 
   /* If OLDDECL had its DECL_RTL instantiated, re-invoke make_decl_rtl
     so that encode_section_info has a chance to look at the new decl
@@ -5536,6 +5541,7 @@ cxx_init_operator_new_delete_decls (void)
       bad_alloc_decl
 	= create_implicit_typedef (bad_alloc_id, bad_alloc_type_node);
       DECL_CONTEXT (bad_alloc_decl) = current_namespace;
+      TREE_PUBLIC (bad_alloc_decl) = true;
       pop_nested_namespace (std_node);
 
       new_eh_spec
@@ -6344,10 +6350,10 @@ warn_misplaced_attr_for_class_type (location_t location,
 /* Returns the cv-qualifiers that apply to the type specified
    by the DECLSPECS.  */
 
-static int
+static cv_qualifier
 get_type_quals (const cp_decl_specifier_seq *declspecs)
 {
-  int type_quals = TYPE_UNQUALIFIED;
+  auto type_quals = TYPE_UNQUALIFIED;
 
   if (decl_spec_seq_has_spec_p (declspecs, ds_const))
     type_quals |= TYPE_QUAL_CONST;
@@ -8264,7 +8270,7 @@ reshape_init_r (tree type, reshape_iter *d, tree first_initializer_p,
     {
       /* Deliberately not CP_AGGREGATE_TYPE_P to get a better diagnostic for
 	 trying to designate a member of a non-aggregate class.  */
-      if (AGGREGATE_TYPE_P (type))
+      if (AGGREGATE_TYPE_P (type) || gnu_vector_type_p (type))
 	goto skip_single;
       else
 	gcc_checking_assert (seen_error ());
@@ -8543,6 +8549,9 @@ reshape_init (tree type, tree init, tsubst_flags_t complain)
   if (CONSTRUCTOR_IS_DESIGNATED_INIT (init)
       && BRACE_ENCLOSED_INITIALIZER_P (new_init))
     gcc_checking_assert (CONSTRUCTOR_IS_DESIGNATED_INIT (new_init)
+			 /* The old extension allows brace elision
+			    (128532).  */
+			 || cxx_dialect < cxx20
 			 || seen_error ());
 
   return new_init;
@@ -11051,7 +11060,7 @@ cp_finish_decomp (tree decl, cp_decomp *decomp, bool test_p)
       eltscnt = 2;
       if (pack != -1 ? count - 1 > eltscnt : count != eltscnt)
 	goto cnt_mismatch;
-      eltype = cp_build_qualified_type (TREE_TYPE (type), TYPE_QUALS (type));
+      eltype = cp_build_qualified_type (TREE_TYPE (type), cp_type_quals (type));
       for (unsigned int i = 0; i < count; i++)
 	{
 	  if ((unsigned) pack == i)
@@ -11097,7 +11106,7 @@ cp_finish_decomp (tree decl, cp_decomp *decomp, bool test_p)
 	}
       if (pack != -1 ? count - 1 > eltscnt : count != eltscnt)
 	goto cnt_mismatch;
-      eltype = cp_build_qualified_type (TREE_TYPE (type), TYPE_QUALS (type));
+      eltype = cp_build_qualified_type (TREE_TYPE (type), cp_type_quals (type));
       for (unsigned int i = 0; i < count; i++)
 	{
 	  if ((unsigned) pack == i)
@@ -14226,7 +14235,7 @@ grokdeclarator (const cp_declarator *declarator,
      a member function.  */
   cp_ref_qualifier rqual = REF_QUAL_NONE;
   /* cv-qualifiers that apply to the type specified by the DECLSPECS.  */
-  int type_quals = get_type_quals (declspecs);
+  auto type_quals = get_type_quals (declspecs);
   tree raises = NULL_TREE;
   int template_count = 0;
   tree returned_attrs = NULL_TREE;
@@ -17655,7 +17664,7 @@ grokparms (tree parmlist, tree *parms)
 
 	  /* Top-level qualifiers on the parameters are
 	     ignored for function types.  */
-	  type = cp_build_qualified_type (type, 0);
+	  type = cp_build_qualified_type (type, TYPE_UNQUALIFIED);
 	  if (TREE_CODE (type) == METHOD_TYPE)
 	    {
 	      error ("parameter %qD invalidly declared method type", decl);

@@ -2893,7 +2893,12 @@ write_CV_qualifiers_for_type (const tree type)
   /* Note that we do not use cp_type_quals below; given "const
      int[3]", the "const" is emitted with the "int", not with the
      array.  */
-  cp_cv_quals quals = TYPE_QUALS (type);
+  cv_qualifier quals;
+  addr_space_t as;
+  std::tie (quals, as) = TYPE_QUALS (type).split ();
+
+  /* No address space support yet.  */
+  gcc_checking_assert (ADDR_SPACE_GENERIC_P (as));
 
   if (quals & TYPE_QUAL_RESTRICT)
     {
@@ -4110,15 +4115,26 @@ write_expression (tree expr)
 	  else
 	    switch (CALL_EXPR_IFN (expr))
 	      {
-	      /* Calls to __builtin_bswapg/__builtin_bitreverseg are parsed
-		 as IFN_BSWAP/IFN_BITREVERSE calls because we don't have
-		 those builtins but instead keywords.  Pretend they are
-		 builtin function template.  */
+	      /* Calls to __builtin_bswapg, __builtin_bitreverseg,
+		 __builtin_clmulg, __builtin_bitcompressg or
+		 __builtin_bitexpandg are parsed as IFN_BSWAP,
+		 IFN_BITREVERSE, IFN_CLMUL, IFN_BITCOMPRESS or IFN_BITEXPAND
+		 calls because we don't have those builtins but instead
+		 keywords.  Pretend they are builtin function template.  */
 	      case IFN_BSWAP:
 		write_source_name (get_identifier ("__builtin_bswapg"));
 		break;
+	      case IFN_BITCOMPRESS:
+		write_source_name (get_identifier ("__builtin_bitcompressg"));
+		break;
+	      case IFN_BITEXPAND:
+		write_source_name (get_identifier ("__builtin_bitexpandg"));
+		break;
 	      case IFN_BITREVERSE:
 		write_source_name (get_identifier ("__builtin_bitreverseg"));
+		break;
+	      case IFN_CLMUL:
+		write_source_name (get_identifier ("__builtin_clmulg"));
 		break;
 	      default:
 		gcc_unreachable ();

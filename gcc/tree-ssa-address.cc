@@ -450,7 +450,6 @@ move_hint_to_base (tree type, struct mem_address *parts, tree base_hint,
 {
   unsigned i;
   tree val = NULL_TREE;
-  int qual;
 
   for (i = 0; i < addr->n; i++)
     {
@@ -469,7 +468,7 @@ move_hint_to_base (tree type, struct mem_address *parts, tree base_hint,
      to TYPE directly, as the back-end will assume registers of pointer
      type are aligned, and just the base itself may not actually be.
      We use void pointer to the type's address space instead.  */
-  qual = ENCODE_QUAL_ADDR_SPACE (TYPE_ADDR_SPACE (type));
+  qualifier_set qual {TYPE_UNQUALIFIED, TYPE_ADDR_SPACE (type)};
   type = build_qualified_type (void_type_node, qual);
   parts->base = fold_convert (build_pointer_type (type), val);
   aff_combination_remove_elt (addr, i);
@@ -1033,8 +1032,8 @@ copy_ref_info (tree new_ref, tree old_ref)
 	  && TREE_CODE (TREE_OPERAND (base, 0)) == SSA_NAME
 	  && ssa_name_pt_solution (TREE_OPERAND (base, 0)))
 	{
-	  duplicate_ssa_name_ptr_info (new_ptr_base,
-				       TREE_OPERAND (base, 0));
+	  duplicate_ssa_name_pt_solution (new_ptr_base,
+					  TREE_OPERAND (base, 0));
 	  reset_flow_sensitive_info (new_ptr_base);
 	}
       else if (VAR_P (base)

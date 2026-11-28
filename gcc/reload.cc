@@ -588,7 +588,7 @@ get_secondary_mem (rtx x ATTRIBUTE_UNUSED, machine_mode mode,
   /* Get a version of the address doing any eliminations needed.  If that
      didn't give us a new MEM, make a new one if it isn't valid.  */
 
-  loc = eliminate_regs (secondary_memlocs[(int) mode], VOIDmode, NULL_RTX);
+  loc = eliminate_regs (secondary_memlocs[(int) mode], VOIDmode, nullptr);
   mem_valid = strict_memory_address_addr_space_p (mode, XEXP (loc, 0),
 						  MEM_ADDR_SPACE (loc));
 
@@ -4818,7 +4818,7 @@ make_memloc (rtx ad, int regno)
   /* We must rerun eliminate_regs, in case the elimination
      offsets have changed.  */
   rtx tem
-    = XEXP (eliminate_regs (reg_equiv_memory_loc (regno), VOIDmode, NULL_RTX),
+    = XEXP (eliminate_regs (reg_equiv_memory_loc (regno), VOIDmode, nullptr),
 	    0);
 
   /* If TEM might contain a pseudo, we must copy it to avoid
@@ -6940,12 +6940,12 @@ find_equiv_reg (rtx goal, rtx_insn *insn, enum reg_class rclass, int other,
 
       /* Don't trust the conversion past a function call
 	 if either of the two is in a call-clobbered register, or memory.  */
-      if (CALL_P (p))
+      if (auto call = dyn_cast<rtx_call_insn *> (p))
 	{
 	  if (goal_mem || need_stable_sp)
 	    return 0;
 
-	  function_abi callee_abi = insn_callee_abi (p);
+	  function_abi callee_abi = insn_callee_abi (call);
 	  if (regno >= 0
 	      && regno < FIRST_PSEUDO_REGISTER
 	      && callee_abi.clobbers_reg_p (mode, regno))
@@ -7048,11 +7048,12 @@ find_equiv_reg (rtx goal, rtx_insn *insn, enum reg_class rclass, int other,
 		}
 	    }
 
-	  if (CALL_P (p) && CALL_INSN_FUNCTION_USAGE (p))
+	  auto call = dyn_cast<rtx_call_insn *> (p);
+	  if (call && CALL_INSN_FUNCTION_USAGE (call))
 	    {
 	      rtx link;
 
-	      for (link = CALL_INSN_FUNCTION_USAGE (p); XEXP (link, 1) != 0;
+	      for (link = CALL_INSN_FUNCTION_USAGE (call); XEXP (link, 1) != 0;
 		   link = XEXP (link, 1))
 		{
 		  pat = XEXP (link, 0);

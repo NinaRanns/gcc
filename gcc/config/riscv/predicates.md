@@ -83,6 +83,11 @@
   (and (match_code "const_int")
        (match_test "IN_RANGE (INTVAL (op), 0, 10)")))
 
+(define_predicate "zvbdota_ci_operand"
+  (and (match_code "const_int")
+       (match_test "IN_RANGE (INTVAL (op), 0, 56)
+		    && INTVAL (op) % 8 == 0")))
+
 (define_predicate "csr_operand"
   (ior (match_operand 0 "const_csr_operand")
        (match_operand 0 "register_operand")))
@@ -424,6 +429,11 @@
 (define_predicate "not_single_bit_mask_operand"
   (and (match_code "const_int")
        (match_test "SINGLE_BIT_MASK_OPERAND (~UINTVAL (op))")))
+
+(define_predicate "arith_or_single_bit_operand"
+  (ior (match_operand 0 "arith_operand")
+       (and (match_test "TARGET_ZBS")
+	    (match_operand 0 "single_bit_mask_operand"))))
 
 (define_predicate "arith_or_mode_mask_or_zbs_operand"
   (ior (match_operand 0 "arith_operand")

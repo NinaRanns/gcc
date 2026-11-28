@@ -1,3 +1,481 @@
+2026-11-24  Ata Borla  <chessy.gnu.org@gmail.com>
+
+	* typecheck/rust-typecheck-context.cc (TypeCheckContext::insert_type_by_node_id):
+	deleted for unused
+	(TypeCheckContext::lookup_type_by_node_id): deleted for unused
+
+2026-11-24  Enes Cevik  <enes@nsvke.com>
+
+	* checks/errors/feature/rust-feature-gate.cc (FeatureGate::gate):
+	Improve error format.
+
+2026-11-24  Yap Zhi Heng  <yapzhhg@gmail.com>
+
+	* backend/rust-compile-intrinsic.cc (intrinsics): Add missing entries for
+	ATOMIC_CXCHG*_FAIL* intrinsics.
+	* typecheck/rust-hir-type-check-intrinsic.cc (intrinsic_rules): Likewise.
+
+2026-11-14  Utkarsh Bahuguna  <utkarshbahuguna10@gmail.com>
+
+	* checks/errors/rust-hir-pattern-analysis.cc (lower_pattern): Lower
+	path patterns that name an enum variant.
+
+2026-11-14  Arthur Cohen  <arthur.cohen@opensrcsec.com>
+
+	* backend/rust-compile-intrinsic.cc: Register new handler.
+	* backend/rust-intrinsic-handlers.cc (ptr_offset_from): New function.
+	* backend/rust-intrinsic-handlers.h (ptr_offset_from): Likewise.
+	* typecheck/rust-hir-type-check-intrinsic.cc: Register new entry for
+	ptr_offset_from.
+	* util/rust-intrinsic-values.h: Likewise.
+
+2026-11-14  Owen Avery  <powerboat9.gamer@gmail.com>
+
+	* expand/rust-macro-builtins-include.cc
+	(MacroBuiltin::include_handler): Remove include_extra_file
+	usage.
+	* lex/rust-lex.cc (Lexer::Lexer): Copy and leak filename
+	parameter.
+	* rust-session-manager.h (Session::extra_files): Remove member
+	variable.
+	(Session::include_extra_file): Remove member function.
+
+2026-11-14  Ata Borla  <chessy.gnu.org@gmail.com>
+
+	* rust-linemap.cc (instance_): Changed ... nullptr.
+	(Linemap::start_file): Likewise.
+	(Linemap::location_to_string): Likewise.
+
+2026-11-14  Yap Zhi Heng  <yapzhhg@gmail.com>
+
+	* backend/rust-intrinsic-handlers.h (Compile::handlers): Remove forward declaration
+	for inner namespace since it is no longer needed.
+	* backend/rust-intrinsic-handlers.cc (Compile::handlers::inner::unchecked_op):
+	Declare as static.
+	(Compile::handlers::inner::expect): Likewise.
+	(Compile::handlers::inner::try_handler): Likewise.
+	(Compile::handlers::inner::wrapping_op): Likewise.
+	(Compile::handlers::inner::op_with_overflow): Likewise.
+	(Compile::handlers::inner::copy): Likewise.
+	(Compile::handlers::inner::atomic_store): Likewise.
+	(Compile::handlers::inner::atomic_load): Likewise.
+	(Compile::handlers::inner::atomic_binary_op): Likewise.
+	(Compile::handlers::inner::atomic_compare_exchange): Likewise.
+	(Compile::handlers::inner::atomic_minmax): Likewise.
+	(Compile::handlers::inner::prefetch): Likewise.
+
+2026-11-14  Utkarsh Bahuguna  <utkarshbahuguna10@gmail.com>
+
+	* typecheck/rust-hir-type-check-item.cc
+	(TypeCheckItem::ResolveImplBlockSelf): Return the self type from the
+	context when it is already there.
+
+2026-11-14  Utkarsh Bahuguna  <utkarshbahuguna10@gmail.com>
+
+	* typecheck/rust-tyty.h (TypeBoundPredicateItem): Hold the parent by
+	pointer, drop the copy constructor and assignment.
+	* typecheck/rust-tyty-bounds.cc
+	(TypeBoundPredicate::lookup_associated_item): Pass this.
+	(TypeBoundPredicateItem::TypeBoundPredicateItem): Take a pointer.
+	(TypeBoundPredicateItem::error): Use a null parent.
+	(TypeBoundPredicateItem::is_error): Check for it.
+	(TypeBoundPredicateItem::get_parent): Return the pointer.
+	(TypeBoundPredicateItem::get_tyty_for_receiver): Go through it.
+	(TypeBoundPredicate::get_associated_type_items): Pass this.
+	* typecheck/rust-hir-path-probe-expr.cc
+	(PathProbeExpr::process_associated_trait_for_candidates): Pass the
+	address.
+	* typecheck/rust-hir-dot-operator.h (MethodResolver): Add
+	predicate_bounds.
+	* typecheck/rust-hir-dot-operator.cc (MethodResolver::try_hook): Keep
+	the bounds the items point into.
+
+2026-11-14  Utkarsh Bahuguna  <utkarshbahuguna10@gmail.com>
+
+	* expand/rust-macro-builtins-asm.cc (is_output_operand): New.
+	(gcc_operand_numbers): New.
+	(expand_inline_asm_strings): Renumber the placeholders and reject
+	one past the last operand.
+
+2026-11-14  Utkarsh Bahuguna  <utkarshbahuguna10@gmail.com>
+
+	* typecheck/rust-hir-trait-resolve.cc
+	(AssociatedImplTrait::bind_impl_for_projection): Fix the ref of
+	bound args.
+	* typecheck/rust-hir-type-check-type.cc
+	(TypeCheckType::visit (QualifiedPathInType)): Give the result its
+	own ref.
+	* typecheck/rust-type-util.cc (normalize_projection): Check the
+	impl first if it hasn't been yet.
+
+2026-11-14  Utkarsh Bahuguna  <utkarshbahuguna10@gmail.com>
+
+	* typecheck/rust-hir-type-check-expr.cc (TypeCheckExpr::Resolve):
+	Keep the error type in the context.
+	(TypeCheckExpr::visit (AssignmentExpr)): Bail out on an error
+	operand.
+	(TypeCheckExpr::visit (CompoundAssignmentExpr)): Likewise.
+	(TypeCheckExpr::visit (ArithmeticOrLogicalExpr)): Likewise.
+	(TypeCheckExpr::visit (ComparisonExpr)): Likewise.
+	(TypeCheckExpr::visit (LazyBooleanExpr)): Likewise.
+	(TypeCheckExpr::visit (NegationExpr)): Likewise.
+	(TypeCheckExpr::visit (ArrayExpr)): Bail out on an error element.
+	* typecheck/rust-hir-type-check-item.cc (TypeCheckItem::visit
+	(StaticItem)): Keep the declared type when the initializer failed.
+	(TypeCheckItem::visit (ConstantItem)): Likewise.
+
+2026-11-14  Pierre-Emmanuel Patry  <pierre.emmanuel.patry@opensrcsec.com>
+
+	* ast/rust-raw-path.h: Move to...
+	* util/rust-raw-path.h: ...here.
+
+2026-11-14  Pierre-Emmanuel Patry  <pierre.emmanuel.patry@opensrcsec.com>
+
+	* resolve/rust-forever-stack.h: Use RawPath as ResolutionPath input.
+	* resolve/rust-name-resolution-context.h: Change call site.
+
+2026-11-14  Pierre-Emmanuel Patry  <pierre.emmanuel.patry@opensrcsec.com>
+
+	* hir/rust-ast-lower-type.cc (ASTLowerTypePath::visit): Use RawPath
+	within constructor.
+	* hir/rust-hir-dump.cc (Dump::visit): Use new getter.
+	* hir/tree/rust-hir-path.cc (GenericArgs::GenericArgs): Reformat.
+	(TypePathFunction::TypePathFunction): Likewise.
+	(TypePath::TypePath): Use RawPath instead of separate opening scope
+	flag.
+	(TypePath::operator=): Use flags.
+	* hir/tree/rust-hir-path.h (class GenericArgs): Reformat.
+	(class TypePathFunction): Likewise.
+	(class TypePath): Likewise and use RawPath. Remove duplicated function.
+	(class QualifiedPathInType): Reformat.
+	* hir/tree/rust-hir.cc (TypePath::to_string): Use getter.
+	(TypePath::as_simple_path): Likewise.
+	* typecheck/rust-hir-type-check-type.cc (TypeResolveGenericParam::apply_trait_bounds):
+	Update ctor call.
+
+2026-11-14  Pierre-Emmanuel Patry  <pierre.emmanuel.patry@opensrcsec.com>
+
+	* backend/rust-compile-struct-field-expr.cc (CompileStructExprField::visit):
+	Update call site.
+	* hir/rust-ast-lower-expr.cc (ASTLoweringExpr::visit): Likewise.
+	* hir/rust-ast-lower.cc (ASTLowerPathInExpression::visit): Likewise.
+	(ASTLowerQualPathInExpression::visit): Likewise.
+	* hir/tree/rust-hir-path.cc (PathInExpression::PathInExpression): Use
+	RawPath for constructor.
+	* hir/tree/rust-hir-path.h: Use RawPath within PathPattern.
+	* typecheck/rust-hir-type-check-struct.cc (TypeCheckStructExpr::visit):
+	Update call site.
+
+2026-11-14  Pierre-Emmanuel Patry  <pierre.emmanuel.patry@opensrcsec.com>
+
+	* hir/rust-ast-lower-expr.cc (ASTLoweringExpr::visit): Remove opening
+	scope resolution flag.
+	* hir/rust-ast-lower.cc (ASTLowerPathInExpression::visit): Likewise.
+	* hir/rust-hir-dump.cc (Dump::visit): Change function call name.
+	* hir/tree/rust-hir-path.cc (PathInExpression::PathInExpression):
+	Remove opening scope resolution flag initialization. Move it to
+	PathPattern.
+	* hir/tree/rust-hir-path.h (class PathPattern): Make PathPattern
+	inherit from RawPath.
+	(class PathInExpression): Remove opening scope resolution flag.
+	* hir/tree/rust-hir.cc (PathInExpression::to_string): Adapt function
+	name.
+
+2026-11-14  Pierre-Emmanuel Patry  <pierre.emmanuel.patry@opensrcsec.com>
+
+	* ast/rust-ast.h: Remove header inclusion.
+	* resolve/rust-name-resolution-context.h: Likewise.
+	* util/rust-util-path.h: Removed.
+
+2026-11-14  Pierre-Emmanuel Patry  <pierre.emmanuel.patry@opensrcsec.com>
+
+	* ast/rust-ast-builder.cc: Update function name to use parent.
+	* ast/rust-ast-collector.cc (TokenCollector::visit): Likewise.
+	* ast/rust-path.cc (TypePath::as_string): Likewise.
+	(PathInExpression::as_string): Likewise.
+	(TypePath::as_simple_path): Likewise.
+	(TypePath::make_debug_string): Likewise.
+	(Path::as_string): Use getters instead.
+	* hir/rust-ast-lower.cc (ASTLowerPathInExpression::visit):
+	Likewise.
+	* expand/rust-derive-clone.cc (DeriveClone::clone_enum_identifier):
+	Likewise.
+	(DeriveClone::clone_enum_tuple): Likewise.
+	(DeriveClone::clone_enum_struct): Likewise.
+	* hir/rust-ast-lower-type.cc (ASTLowerTypePath::visit): Likewise.
+	* ast/rust-ast.h: Remove fields and use a parent raw path class.
+	* ast/rust-path.h: Likewise. Remove util path conversion function.
+	* resolve/rust-early-name-resolver-2.0.cc (Early::resolve_glob_import):
+	Remove utilpath construct.
+	* resolve/rust-early-name-resolver-2.0.h: Likewise.
+	* resolve/rust-forever-stack.h (class ResolutionPath): Move and rename
+	Segment class from here...
+	(struct ResolutionPathSegment): ... to here.
+	* resolve/rust-forever-stack.hxx: Accept new segment class name.
+	* resolve/rust-late-name-resolver-2.0.cc (Late::visit): Remove
+	UtilPath.
+	* resolve/rust-name-resolution-context.h: Use RawPath in set_path
+	instead of UtilPath. Remove path specific resolve_path functions.
+	* resolve/rust-name-resolution-context.hxx: Remove UtilPath.
+	* ast/rust-raw-path.h: New file.
+
+2026-11-14  Arthur Cohen  <arthur.cohen@opensrcsec.com>
+
+	* backend/rust-compile-intrinsic.cc: Add new handler for nontemporal_store.
+	* backend/rust-intrinsic-handlers.cc (move_val_init): Add soundness comment.
+	(nontemporal_store): New function.
+	* backend/rust-intrinsic-handlers.h (nontemporal_store): Likewise.
+	* typecheck/rust-hir-type-check-intrinsic.cc: New entry for nontemporal_store.
+	* util/rust-intrinsic-values.h: Likewise.
+
+2026-11-14  Arthur Cohen  <arthur.cohen@opensrcsec.com>
+
+	* ast/rust-item.h: New `get_field_count` virtual method for AST::Struct and implementation
+	in AST::{StructStruct, TupleStruct}.
+	* expand/rust-derive-coerce-pointee.cc (DeriveCoercePointee::validate_number_of_fields): Use
+	said new method.
+
+2026-11-14  Wesley Lewis  <lewis.wes.23@gmail.com>
+
+	* expand/rust-derive-coerce-pointee.cc
+	(DeriveCoercePointee::validate_non_generic_pointee): New.
+	(DeriveCoercePointee::go): Call validate_non_generic_pointee.
+	* expand/rust-derive-coerce-pointee.h
+	(DeriveCoercePointee::validate_non_generic_pointee): Declare.
+	* util/rust-attribute-values.h: Added POINTEE.
+
+2026-11-14  Wesley Lewis  <lewis.wes.23@gmail.com>
+
+	* expand/rust-derive-coerce-pointee.cc
+	(DeriveCoercePointee::validate_number_of_fields): New.
+	(DeriveCoercePointee::go): Call validate_number_of_fields.
+	* expand/rust-derive-coerce-pointee.h
+	(DeriveCoercePointee::validate_number_of_fields): Declare.
+
+2026-11-14  Wesley Lewis  <lewis.wes.23@gmail.com>
+
+	* rust-error-codes.def (ERROR): Add E0802.
+	* expand/rust-derive-coerce-pointee.cc
+	(DeriveCoercePointee::validate_repr_transparent): New
+	(DeriveCoercePointee::go): Call validate_repr_transparent.
+	* expand/rust-derive-coerce-pointee.h
+	(DeriveCoercePointee::validate_repr_transparent): Declare.
+
+2026-11-13  Guillaume Gomez  <contact@guillaume-gomez.fr>
+
+	* rust-attribs.cc (handle_noreturn_attribute)
+	(rust_handle_noreturn_attribute, handle_malloc_attribute)
+	(rust_handle_malloc_attribute, handle_nonnull_attribute)
+	(rust_handle_nonnull_attribute, handle_transaction_pure_attribute)
+	(rust_handle_transaction_pure_attribute)
+	(handle_omp_declare_simd_attribute)
+	(rust_handle_omp_declare_simd_attribute, handle_cold_attribute)
+	(handle_hot_attribute, rust_handle_cold_attribute)
+	(rust_handle_hot_attribute): Prepend functions with `rust_`
+
+2026-11-10  Arsen Arsenović  <aarsenovic@baylibre.com>
+
+	* backend/rust-tree.cc (rs_type_quals): Update to use and return
+	cv_qualifier.
+	(type_memfn_quals): Ditto.
+	(rs_build_qualified_type_real): Update to receive and use
+	cv_qualifiers.
+	(cv_unqualified): Update to use cv_qualifier.
+	(strip_top_quals): Replace literal zero with TYPE_UNQUALIFIED.
+	* backend/rust-tree.h (rs_type_quals): Update to return
+	cv_qualifier.
+	(type_memfn_quals): Ditto.
+	(rs_build_qualified_type_real): Update to receive
+	cv_qualifier. Remove duplicate declaration.
+	(rs_build_qualified_type): Remove duplicate definition.
+
+2026-11-04  Utkarsh Bahuguna  <utkarshbahuguna10@gmail.com>
+
+	* hir/tree/rust-hir-pattern-abstract.cc (StructPattern::is_refutable):
+	Handle enum patterns with multiple variants.
+
+2026-11-04  Utkarsh Bahuguna  <utkarshbahuguna10@gmail.com>
+
+	* hir/tree/rust-hir-pattern-abstract.cc (PathPattern::is_refutable):
+	Resolve the path through name resolution instead of its final
+	segment, and handle associated constants and const generics.
+
+2026-11-04  Yap Zhi Heng  <yapzhhg@gmail.com>
+
+	* typecheck/rust-hir-type-check-expr.cc (visit(HIR::ArrayIndexExpr)): Implement type check
+	support for slice types as well.
+	* backend/rust-compile-expr.cc (visit(HIR::ArrayIndexExpr)): Implement intrinsic codegen
+	support for slice indexing.
+
+2026-11-04  Owen Avery  <powerboat9.gamer@gmail.com>
+
+	* util/fnv-hash.h (FNV::write): Tweak calculation.
+
+2026-11-04  Sriram Raghunathan  <sriram@hcoop.net>
+
+	* rust-backend.h (function_defer_statement): Remove.
+	* rust-gcc.cc (function_defer_statement): Remove.
+
+2026-11-04  Wesley Lewis  <lewis.wes.23@gmail.com>
+
+	* parse/rust-parse-impl-macro.hxx
+	(Parser<ManagedTokenSource>::parse_macro_invocation_semi): Added error.
+
+2026-11-04  Pierre-Emmanuel Patry  <pierre.emmanuel.patry@opensrcsec.com>
+
+	* util/rust-util-path.h: Move UtilPath class to Rust namespace.
+
+2026-11-04  Pierre-Emmanuel Patry  <pierre.emmanuel.patry@opensrcsec.com>
+
+	* resolve/rust-forever-stack.hxx: Emit an error message on ::crate.
+
+2026-11-04  Pierre-Emmanuel Patry  <pierre.emmanuel.patry@opensrcsec.com>
+
+	* resolve/rust-forever-stack.h: Replace vector with UtilPath.
+	* resolve/rust-forever-stack.hxx: Likewise.
+	* resolve/rust-name-resolution-context.h: Likewise.
+	* resolve/rust-name-resolution-context.hxx: Likewise.
+
+2026-11-04  Pierre-Emmanuel Patry  <pierre.emmanuel.patry@opensrcsec.com>
+
+	* ast/rust-ast.h: Add a new function to convert to util path.
+	* ast/rust-path.h: Likewise.
+	* resolve/rust-early-name-resolver-2.0.cc (Early::resolve_glob_import):
+	Create a UtilPath and use it.
+	* resolve/rust-early-name-resolver-2.0.h: Likewise.
+	* resolve/rust-forever-stack.h: Change ResolutionPath class to add an
+	opening_scope_resolution flag to mark extern prelude paths. Add a
+	getter for that flag.
+	* resolve/rust-late-name-resolver-2.0.cc (Late::visit): Use a UtilPath.
+	* resolve/rust-name-resolution-context.h: Change set_path functions
+	to accept a UtilPath instead of a simple vector or segment.
+	* util/rust-util-path.h: New file.
+
+2026-11-04  Pierre-Emmanuel Patry  <pierre.emmanuel.patry@opensrcsec.com>
+
+	* resolve/rust-forever-stack.h: Only output an opening scope double
+	semicolon when we use it.
+
+2026-11-04  Pierre-Emmanuel Patry  <pierre.emmanuel.patry@opensrcsec.com>
+
+	* ast/rust-ast-builder.cc (Builder::discriminant_value): Add call to
+	get opening scope resolution value.
+	(Builder::qualified_call): Add opening scope resolution argument.
+	* ast/rust-ast-builder.h: Update function prototype and add a new
+	function to disambiguate opening scope from context.
+	* expand/rust-derive-clone.cc (DeriveClone::clone_call): Fetch opening
+	scope value.
+	* expand/rust-derive-debug.cc (DeriveDebug::stub_debug_fn): Likewise.
+	* expand/rust-derive-default.cc (DeriveDefault::default_call):
+	Likewise.
+	* expand/rust-derive-eq.cc (get_eq_trait_path): Likewise.
+	* expand/rust-derive-hash.cc (DeriveHash::hash_call): Likewise.
+	(DeriveHash::hash_fn): Likewise.
+	* expand/rust-derive-ord.cc (DeriveOrd::cmp_call): Likewise.
+	(DeriveOrd::cmp_fn): Likewise.
+	(DeriveOrd::make_equal): Likewise.
+	(DeriveOrd::recursive_match): Likewise.
+	* expand/rust-expand-format-args.cc (format_arg): Likewise.
+	(expand_format_args): Likewise.
+
+2026-11-04  Utkarsh Bahuguna  <utkarshbahuguna10@gmail.com>
+
+	* backend/rust-constexpr.cc (eval_call_expression): Only request an
+	insertion in the call table when the call will be cached.
+
+2026-11-04  Arthur Cohen  <arthur.cohen@opensrcsec.com>
+
+	* backend/rust-compile-intrinsic.cc: Rework prefetch handlers, add them for
+	prefetch_{read, write}_instruction
+	* backend/rust-intrinsic-handlers.cc (prefetch): New function, to replace...
+	(prefetch_read_data): ...this one...
+	(prefetch_write_data): ...and this one...
+	(prefetch_data): ...and this one!
+	* backend/rust-intrinsic-handlers.h (enum class Prefetch): Rename to...
+	(enum class Mode): ...this.
+	(enum class Cache): New enum.
+	(prefetch_data): Remove.
+	(prefetch_read_data): Likewise.
+	(prefetch_write_data): Likewise.
+	(prefetch): New handler and internal implementation.
+	* util/rust-intrinsic-values.h: Add PREFETCH_{READ, WRITE}_INSTRUCTION.
+	* typecheck/rust-hir-type-check-intrinsic.cc: Add entries for
+	prefetch_{read, write}_instruction
+
+2026-11-04  Yap Zhi Heng  <yapzhhg@gmail.com>
+
+	* util/rust-intrinsic-values.h (Intrinsics): Add new entries for atomic fence
+	function names.
+	* backend/rust-intrinsic-handlers.h (inner::atomic_fence): New function for compiling
+	atomic fence intrinsics.
+	(atomic_fence): New function to handle atomic_fence and its variants.
+	* backend/rust-intrinsic-handlers.cc (inner:atomic_fence): Implement.
+	(atomic_fence): Implement.
+	* backend/rust-compile-intrinsic.cc (generic_intrinsics): Add entries for the new atomic
+	fence intrinsics.
+	* typecheck/rust-hir-type-check-intrinsic.cc (intrinsic_rules): Likewise, but for type
+	checking.
+
+2026-11-04  Yap Zhi Heng  <yapzhhg@gmail.com>
+
+	* util/rust-intrinsic-values.h (Intrinsics): Add new entries for atomic min/max function
+	names.
+	* backend/rust-intrinsic-handlers.h (inner::atomic_minmax): New function for compiling
+	atomic min/max intrinsics.
+	(atomic_minmax): New function to handle atomic_min/max and their variants.
+	* backend/rust-intrinsic-handlers.cc (inner:atomic_minmax): Implement.
+	(atomic_minmax): Implement.
+	* backend/rust-compile-intrinsic.cc (generic_intrinsics): Add entries for the new atomic
+	min/max intrinsics.
+	* typecheck/rust-hir-type-check-intrinsic.cc (intrinsic_rules): Likewise, but for type
+	checking.
+
+2026-11-04  Yap Zhi Heng  <yapzhhg@gmail.com>
+
+	* util/rust-intrinsic-values.h (Intrinsics): Add new entries for atomic compare-
+	exchange function names.
+	* backend/rust-intrinsic-handlers.h (inner::atomic_compare_exchange): New function
+	for compiling atomic commpare-exchange intrinsics.
+	(atomic_compare_exchange): New function to handle atomic_cxchg and its variants.
+	* backend/rust-intrinsic-handlers.cc (inner::atomic_compare_exchange): Implement.
+	(atomic_compare_exchange): Implement.
+	* backend/rust-compile-intrinsic.cc (generic_intrinsics): Add entries for the new atomic
+	compare-exchange intrinsics.
+	* typecheck/rust-hir-type-check-intrinsic.cc (intrinsic_rules): Likewise, but for type
+	checking.
+
+2026-11-04  Yap Zhi Heng  <yapzhhg@gmail.com>
+
+	* util/rust-intrinsic-values.h (Intrinsics): Add new entries for atomic binary op
+	function names.
+	* backend/rust-intrinsic-handlers.h (inner::atomic_binary_op): New function for compiling
+	atomic binary op intrinsics.
+	(atomic_xadd): New function to handle atomic_xadd and its variants.
+	(atomic_xsub): New function to handle atomic_xsub and its variants.
+	(atomic_and): New function to handle atomic_and and its variants.
+	(atomic_nand): New function to handle atomic_nand and its variants.
+	(atomic_or): New function to handle atomic_or and its variants.
+	(atomic_xor): New function to handle atomic_xor and its variants.
+	* backend/rust-intrinsic-handlers.cc (resolve_atomic_builtin): Renamed and repurposed from
+	build_atomic_builtin_name, now directly resolves the tree of the atomic builtin.
+	(inner::atomic_store): Add new assert for return type.
+	(inner::atomic_load): Likewise.
+	(inner::atomic_binary_op): Implement.
+	(atomic_xadd): Implement.
+	(atomic_xsub): Implement.
+	(atomic_and): Implement
+	(atomic_nand): Implement.
+	(atomic_or): Implement.
+	(atomic_xor): Implement.
+	* backend/rust-compile-intrinsic.cc (generic_intrinsics): Add entries for the new atomic
+	binary op intrinsics.
+	* typecheck/rust-hir-type-check-intrinsic.cc (intrinsic_rules): Likewise, but for type
+	checking.
+
+2026-11-04  Arthur Cohen  <arthur.cohen@opensrcsec.com>
+
+	* typecheck/rust-hir-type-check-intrinsic.cc: Make it return a usize instead of a unit type.
+
 2026-10-28  Arthur Cohen  <arthur.cohen@opensrcsec.com>
 
 	* util/rust-intrinsic-values.h: New value for pref_align_of.

@@ -162,7 +162,7 @@ record_loop_dependence (class loop *loop, im_mem_ref *ref,
 			dep_kind kind, dep_state state)
 {
   gcc_assert (state != dep_unknown);
-  unsigned bit = 6 * loop->num + kind * 2 + state == dep_dependent ? 1 : 0;
+  unsigned bit = 6 * loop->num + kind * 2 + (state == dep_dependent);
   bitmap_set_bit (&ref->dep_loop, bit);
 }
 
@@ -789,7 +789,8 @@ extract_true_false_args_from_phi (basic_block dom, gphi *phi,
 static bool
 shift_needs_mask_p (gimple *stmt, class loop *loop)
 {
-  if (!gimple_needing_rewrite_undefined (stmt, true))
+  if (!is_gimple_assign (stmt)
+      || !gimple_needing_rewrite_undefined (stmt, true))
     return false;
   enum tree_code code = gimple_assign_rhs_code (stmt);
   if ((code != LSHIFT_EXPR
@@ -1757,6 +1758,8 @@ gather_mem_refs_stmt (class loop *loop, gimple *stmt)
 				   build_int_cst (ref_alias_type, mem_off));
 		  if ((*slot)->mem.volatile_p)
 		    TREE_THIS_VOLATILE (new_ref) = 1;
+		  if (reverse_storage_order_for_component_p (*mem))
+		    REF_REVERSE_STORAGE_ORDER (new_ref) = 1;
 		  (*slot)->mem.ref = new_ref;
 		  /* Make sure the recorded base and offset are consistent
 		     with the newly built ref.  */

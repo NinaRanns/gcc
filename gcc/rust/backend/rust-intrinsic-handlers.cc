@@ -27,6 +27,7 @@
 #include "rust-diagnostics.h"
 #include "rust-location.h"
 #include "rust-constexpr.h"
+#include "rust-operators.h"
 #include "rust-session-manager.h"
 #include "rust-tree.h"
 #include "rust-tyty.h"
@@ -246,47 +247,38 @@ get_inner_dst (TyTy::BaseType *type)
 namespace handlers {
 namespace inner {
 
-static std::string
-build_atomic_builtin_name (const std::string &prefix, location_t locus,
-			   TyTy::BaseType *operand_type)
+static tree
+resolve_atomic_builtin (IntrinsicCtx &ctx, const std::string &prefix)
 {
-  static const std::map<std::string, std::string> allowed_types = {
-    {"i8", "1"},    {"i16", "2"},   {"i32", "4"},   {"i64", "8"},
-    {"i128", "16"}, {"isize", "8"}, {"u8", "1"},    {"u16", "2"},
-    {"u32", "4"},   {"u64", "8"},   {"u128", "16"}, {"usize", "8"},
-  };
-
-  // TODO: Can we maybe get the generic version (atomic_store_n) to work... This
-  // would be so much better
-
-  std::string result = "__" + prefix; //  + "n";
-
-  auto type_name = operand_type->get_name ();
-  if (type_name == "usize" || type_name == "isize")
-    {
-      rust_sorry_at (
-	locus, "atomics are not yet available for size types (usize, isize)");
-      return "";
-    }
-
-  if (type_name.at (0) == 'i')
-    {
-      rust_sorry_at (locus, "atomics are not yet supported for signed "
-			    "integer types (i8, i16, i32, i64, i128)");
-      return "";
-    }
-
-  auto type_size_str = allowed_types.find (type_name);
+  auto locus = ctx.get_mappings ().lookup_location (ctx.fntype.get_ref ());
+  auto operand_type = ctx.fntype.get_substs ()[0].get_param_ty ()->resolve ();
 
   if (!check_for_basic_integer_type ("atomic operation", locus, operand_type))
-    return "";
+    return error_mark_node;
 
-  result += type_size_str->second;
+  tree operand_type_tree
+    = TyTyResolveCompile::compile (ctx.inner (), operand_type);
+  if (operand_type_tree == error_mark_node)
+    return error_mark_node;
 
-  return result;
+  operand_type_tree = TYPE_MAIN_VARIANT (operand_type_tree);
+  if (TREE_CODE (operand_type_tree) != INTEGER_TYPE)
+    {
+      rust_error_at (locus, "atomic operation requires an integer type");
+      return error_mark_node;
+    }
+
+  HOST_WIDE_INT bytes = int_size_in_bytes (operand_type_tree);
+
+  std::string builtin_name = "__" + prefix + "_" + std::to_string (bytes);
+
+  auto decl = BuiltinsContext::get ().lookup_simple_builtin (builtin_name);
+  rust_assert (decl);
+
+  return decl.value ();
 }
 
-inline void
+static void
 unchecked_op (IntrinsicCtx &ctx, tree_code op)
 {
   auto x = Backend::var_expression (ctx.param_vars[0], UNDEF_LOCATION);
@@ -306,7 +298,7 @@ unchecked_op (IntrinsicCtx &ctx, tree_code op)
   ctx.add_statement (return_statement);
 }
 
-inline void
+static void
 expect (IntrinsicCtx &ctx, bool likely)
 {
   tree expr = Backend::var_expression (ctx.param_vars[0], UNDEF_LOCATION);
@@ -332,7 +324,7 @@ expect (IntrinsicCtx &ctx, bool likely)
   ctx.add_statement (return_statement);
 }
 
-void
+static void
 try_handler (IntrinsicCtx &ctx, bool is_new_api)
 {
   // The following tricks are needed to make sure the try-catch blocks are not
@@ -411,7 +403,7 @@ try_handler (IntrinsicCtx &ctx, bool is_new_api)
 /**
  * pub fn wrapping_{add, sub, mul}<T>(lhs: T, rhs: T) -> T;
  */
-void
+static void
 wrapping_op (IntrinsicCtx &ctx, tree_code op)
 {
   // wrapping_<op> intrinsics have two parameter
@@ -436,7 +428,7 @@ wrapping_op (IntrinsicCtx &ctx, tree_code op)
 /**
  * pub fn add_with_overflow<T>(x: T, y: T) -> (T, bool);
  */
-void
+static void
 op_with_overflow (IntrinsicCtx &ctx, tree_code op)
 {
   // wrapping_<op> intrinsics have two parameter
@@ -519,7 +511,7 @@ op_with_overflow (IntrinsicCtx &ctx, tree_code op)
  * fn copy_nonoverlapping<T>(src: *const T, dst: *mut T, count: usize);
  * fn copy<T>(src: *const T, dst: *mut T, count: usize);
  */
-void
+static void
 copy (IntrinsicCtx &ctx, bool overlaps)
 {
   // Most intrinsic functions are pure - not `copy_nonoverlapping` and `copy`
@@ -554,7 +546,8 @@ copy (IntrinsicCtx &ctx, bool overlaps)
   ctx.add_statement (copy_call);
 }
 
-void
+// Compiles atomic_store that has the signature (*mut T, T) -> ()
+static void
 atomic_store (IntrinsicCtx &ctx, int ordering)
 {
   // Most intrinsic functions are pure but not the atomic ones
@@ -569,23 +562,11 @@ atomic_store (IntrinsicCtx &ctx, int ordering)
   auto value = Backend::var_expression (ctx.param_vars[1], UNDEF_LOCATION);
   auto memorder = make_unsigned_long_tree (ordering);
 
-  auto monomorphized_type
-    = ctx.fntype.get_substs ()[0].get_param_ty ()->resolve ();
-
-  auto call_locus = ctx.get_mappings ().lookup_location (ctx.fntype.get_ref ());
-  auto builtin_name = build_atomic_builtin_name ("atomic_store_", call_locus,
-						 monomorphized_type);
-
-  if (builtin_name.empty ())
+  auto builtin_decl = resolve_atomic_builtin (ctx, "atomic_store");
+  if (!builtin_decl || builtin_decl == error_mark_node)
     return;
 
-  auto atomic_store_raw
-    = BuiltinsContext::get ().lookup_simple_builtin (builtin_name);
-
-  rust_assert (atomic_store_raw);
-
-  auto atomic_store
-    = build_fold_addr_expr_loc (UNKNOWN_LOCATION, *atomic_store_raw);
+  auto atomic_store = build_fold_addr_expr_loc (UNKNOWN_LOCATION, builtin_decl);
 
   auto store_call
     = Backend::call_expression (atomic_store, {dst, value, memorder}, nullptr,
@@ -596,7 +577,8 @@ atomic_store (IntrinsicCtx &ctx, int ordering)
   ctx.add_statement (store_call);
 }
 
-void
+// Compiles atomic_load that has the signature (*const T) -> T
+static void
 atomic_load (IntrinsicCtx &ctx, int ordering)
 {
   // Most intrinsic functions are pure but not the atomic ones
@@ -609,22 +591,11 @@ atomic_load (IntrinsicCtx &ctx, int ordering)
   auto src = Backend::var_expression (ctx.param_vars[0], UNDEF_LOCATION);
   auto memorder = make_unsigned_long_tree (ordering);
 
-  auto monomorphized_type
-    = ctx.fntype.get_substs ()[0].get_param_ty ()->resolve ();
-
-  auto builtin_name
-    = build_atomic_builtin_name ("atomic_load_", ctx.fntype.get_locus (),
-				 monomorphized_type);
-
-  if (builtin_name.empty ())
+  auto builtin_decl = resolve_atomic_builtin (ctx, "atomic_load");
+  if (!builtin_decl || builtin_decl == error_mark_node)
     return;
 
-  auto atomic_load_raw
-    = BuiltinsContext::get ().lookup_simple_builtin (builtin_name);
-  rust_assert (atomic_load_raw);
-
-  auto atomic_load
-    = build_fold_addr_expr_loc (UNKNOWN_LOCATION, *atomic_load_raw);
+  auto atomic_load = build_fold_addr_expr_loc (UNKNOWN_LOCATION, builtin_decl);
 
   auto load_call = Backend::call_expression (atomic_load, {src, memorder},
 					     nullptr, UNDEF_LOCATION);
@@ -635,6 +606,214 @@ atomic_load (IntrinsicCtx &ctx, int ordering)
   TREE_SIDE_EFFECTS (load_call) = 1;
 
   ctx.add_statement (return_statement);
+}
+
+// Compiles for atomic builtins that have the signature (*mut T, T) -> T
+static void
+atomic_binary_op (IntrinsicCtx &ctx, const std::string &op_name, int ordering)
+{
+  // Most intrinsic functions are pure but not the atomic ones
+  TREE_READONLY (ctx.fn) = 0;
+  TREE_SIDE_EFFECTS (ctx.fn) = 1;
+
+  auto dst = Backend::var_expression (ctx.param_vars[0], UNDEF_LOCATION);
+  TREE_READONLY (dst) = 0;
+
+  auto value = Backend::var_expression (ctx.param_vars[1], UNDEF_LOCATION);
+  auto memorder = make_unsigned_long_tree (ordering);
+
+  auto builtin_decl = resolve_atomic_builtin (ctx, "atomic_" + op_name);
+
+  if (!builtin_decl || builtin_decl == error_mark_node)
+    return;
+
+  auto atomic_binary_op
+    = build_fold_addr_expr_loc (UNKNOWN_LOCATION, builtin_decl);
+
+  auto binary_op_call
+    = Backend::call_expression (atomic_binary_op, {dst, value, memorder},
+				nullptr, UNDEF_LOCATION);
+
+  TREE_READONLY (binary_op_call) = 0;
+  TREE_SIDE_EFFECTS (binary_op_call) = 1;
+
+  auto return_statement
+    = Backend::return_statement (ctx.fn, binary_op_call, UNDEF_LOCATION);
+  ctx.add_statement (return_statement);
+}
+
+// Compiles atomic compare exchange with signature (*mut T, T, T) -> (T, bool).
+static void
+atomic_compare_exchange (IntrinsicCtx &ctx, bool weak, int success_ordering,
+			 int failure_ordering)
+{
+  // Most intrinsic functions are pure but not the atomic ones
+  TREE_READONLY (ctx.fn) = 0;
+  TREE_SIDE_EFFECTS (ctx.fn) = 1;
+
+  // The intrinsic block is already open, so emit the temporary declarations
+  // directly into it.
+  tree tmp_stmt = NULL_TREE;
+  Bvariable *expected_var
+    = Backend::temporary_variable (ctx.fn, NULL_TREE, ctx.param_types[1],
+				   NULL_TREE, true, UNDEF_LOCATION, &tmp_stmt);
+  ctx.add_statement (tmp_stmt);
+  Bvariable *success_var
+    = Backend::temporary_variable (ctx.fn, NULL_TREE, boolean_type_node,
+				   NULL_TREE, false, UNDEF_LOCATION, &tmp_stmt);
+  ctx.add_statement (tmp_stmt);
+
+  auto dst = Backend::var_expression (ctx.param_vars[0], UNDEF_LOCATION);
+  TREE_READONLY (dst) = 0;
+
+  auto expected = expected_var->get_tree (UNDEF_LOCATION);
+  auto success = success_var->get_tree (UNDEF_LOCATION);
+
+  auto old_value = Backend::var_expression (ctx.param_vars[1], UNDEF_LOCATION);
+  auto new_value = Backend::var_expression (ctx.param_vars[2], UNDEF_LOCATION);
+
+  auto builtin_decl = resolve_atomic_builtin (ctx, "atomic_compare_exchange");
+
+  if (!builtin_decl || builtin_decl == error_mark_node)
+    return;
+
+  ctx.add_statement (
+    Backend::assignment_statement (expected, old_value, UNDEF_LOCATION));
+
+  auto expected_addr = build_fold_addr_expr_loc (UNDEF_LOCATION, expected);
+  auto builtin_addr = build_fold_addr_expr_loc (UNDEF_LOCATION, builtin_decl);
+  auto weak_flag = build_int_cst (boolean_type_node, weak);
+  auto success_memorder = make_unsigned_long_tree (success_ordering);
+  auto failure_memorder = make_unsigned_long_tree (failure_ordering);
+
+  auto exchange_call
+    = Backend::call_expression (builtin_addr,
+				{dst, expected_addr, new_value, weak_flag,
+				 success_memorder, failure_memorder},
+				nullptr, UNDEF_LOCATION);
+  TREE_READONLY (exchange_call) = 0;
+  TREE_SIDE_EFFECTS (exchange_call) = 1;
+
+  auto assignment_statement
+    = Backend::assignment_statement (success, exchange_call, UNDEF_LOCATION);
+  ctx.add_statement (assignment_statement);
+
+  auto tuple_type = TREE_TYPE (DECL_RESULT (ctx.fn));
+  auto result
+    = Backend::constructor_expression (tuple_type, false, {expected, success},
+				       -1, UNDEF_LOCATION);
+  auto return_statement
+    = Backend::return_statement (ctx.fn, result, UNDEF_LOCATION);
+  ctx.add_statement (return_statement);
+}
+
+// Compiles atomic min/max with signature (*mut T, T) -> T
+//
+// no gcc backend built-in equivalent, so we just do a compare-and-swap loop
+// similar to rustc_codegen_gcc & libstdc++.
+//
+// This is equivalent to the following code:
+//
+// T old_val = __atomic_load_N (dst, failure_order);
+// do
+//   {
+//     T desired = min_or_max (old_val, value);
+//     if (__atomic_compare_exchange_N (dst, &old_val, desired, true,
+//					order, failure_order))
+//	  break;
+//   } while (true);
+// return old_val;
+static void
+atomic_minmax (IntrinsicCtx &ctx, AtomicMinMaxKind kind, int ordering)
+{
+  // Most intrinsic functions are pure but not the atomic ones
+  TREE_READONLY (ctx.fn) = 0;
+  TREE_SIDE_EFFECTS (ctx.fn) = 1;
+
+  auto load_decl = resolve_atomic_builtin (ctx, "atomic_load");
+  if (!load_decl || load_decl == error_mark_node)
+    return;
+  auto exchange_decl = resolve_atomic_builtin (ctx, "atomic_compare_exchange");
+  if (!exchange_decl || exchange_decl == error_mark_node)
+    return;
+
+  auto dst = Backend::var_expression (ctx.param_vars[0], UNDEF_LOCATION);
+  TREE_READONLY (dst) = 0;
+  auto value = Backend::var_expression (ctx.param_vars[1], UNDEF_LOCATION);
+  auto value_type = ctx.param_types[1];
+
+  // release uses relaxed & acq_req uses acquire for loads on fail exchanges
+  int failure_ordering = ordering;
+  if (ordering == __ATOMIC_RELEASE)
+    failure_ordering = __ATOMIC_RELAXED;
+  else if (ordering == __ATOMIC_ACQ_REL)
+    failure_ordering = __ATOMIC_ACQUIRE;
+
+  auto failure_memorder = make_unsigned_long_tree (failure_ordering);
+  auto load_addr = build_fold_addr_expr_loc (UNDEF_LOCATION, load_decl);
+  auto load_call = Backend::call_expression (load_addr, {dst, failure_memorder},
+					     nullptr, UNDEF_LOCATION);
+  TREE_READONLY (load_call) = 0;
+  TREE_SIDE_EFFECTS (load_call) = 1;
+
+  tree tmp_stmt = NULL_TREE;
+  Bvariable *expected_var
+    = Backend::temporary_variable (ctx.fn, NULL_TREE, value_type, load_call,
+				   true, UNDEF_LOCATION, &tmp_stmt);
+  ctx.add_statement (tmp_stmt);
+  auto expected = expected_var->get_tree (UNDEF_LOCATION);
+
+  bool is_unsigned = kind == AtomicMinMaxKind::UnsignedMax
+		     || kind == AtomicMinMaxKind::UnsignedMin;
+  auto comparison_type = is_unsigned ? unsigned_type_for (value_type)
+				     : signed_type_for (value_type);
+
+  // handle signedness irrespective of what the original type of the var is,
+  // in case users do things like using atomic_umin on signed types and expect
+  // it to work correctly
+  bool is_min = (kind == AtomicMinMaxKind::SignedMin
+		 || kind == AtomicMinMaxKind::UnsignedMin);
+  auto desired = build2 (is_min ? MIN_EXPR : MAX_EXPR, comparison_type,
+			 fold_convert (comparison_type, expected),
+			 fold_convert (comparison_type, value));
+  desired = fold_convert (value_type, desired);
+
+  auto exchange_addr = build_fold_addr_expr_loc (UNDEF_LOCATION, exchange_decl);
+  auto expected_addr = build_fold_addr_expr_loc (UNDEF_LOCATION, expected);
+  auto exchange_call
+    = Backend::call_expression (exchange_addr,
+				{dst, expected_addr, desired, boolean_true_node,
+				 make_unsigned_long_tree (ordering),
+				 failure_memorder},
+				nullptr, UNDEF_LOCATION);
+  TREE_READONLY (exchange_call) = 0;
+  TREE_SIDE_EFFECTS (exchange_call) = 1;
+
+  auto exit = Backend::exit_expression (exchange_call, UNDEF_LOCATION);
+  ctx.add_statement (Backend::loop_expression (exit, UNDEF_LOCATION));
+  ctx.add_statement (
+    Backend::return_statement (ctx.fn, expected, UNDEF_LOCATION));
+}
+
+static void
+atomic_fence (IntrinsicCtx &ctx, bool is_multithread, int ordering)
+{
+  // Most intrinsic functions are pure but not the atomic ones
+  TREE_READONLY (ctx.fn) = 0;
+  TREE_SIDE_EFFECTS (ctx.fn) = 1;
+
+  auto builtin_decl = BuiltinsContext::get ().lookup_simple_builtin (
+    is_multithread ? "__atomic_thread_fence" : "__atomic_signal_fence");
+  rust_assert (builtin_decl);
+
+  auto fence = build_fold_addr_expr_loc (UNDEF_LOCATION, *builtin_decl);
+  auto memorder = make_unsigned_long_tree (ordering);
+  auto fence_call
+    = Backend::call_expression (fence, {memorder}, nullptr, UNDEF_LOCATION);
+  TREE_READONLY (fence_call) = 0;
+  TREE_SIDE_EFFECTS (fence_call) = 1;
+
+  ctx.add_statement (fence_call);
 }
 
 // Shared inner implementation for ctlz and ctlz_nonzero.
@@ -1015,6 +1194,62 @@ type_assert (IntrinsicCtx &ctx, TyAssert assert)
     }
 }
 
+static void
+prefetch (IntrinsicCtx &ctx, Mode mode, Cache cache)
+{
+  // The core library technically allows you to pass any i32 value as a
+  // locality, but LLVM will then complain if the value cannot be constant
+  // evaluated. For now, we ignore the locality argument and instead always
+  // pass `3` (the most restrictive value). This allows us to still have
+  // prefetch behavior, just not as granular as expected. In future Rust
+  // versions, we hope that prefetch intrinsics will be split up according to
+  // locality, similarly to atomic intrinsics.
+  // The solution is to try and perform constant folding for the locality
+  // argument, or instead of creating a new function definition, modify the call
+  // site directly This has the bad side-effect of creating warnings about
+  // `unused name - locality`, which we hack away here:
+  // TODO: Take care of handling locality properly
+  Backend::var_expression (ctx.param_vars[1], UNDEF_LOCATION);
+
+  // If we are doing prefetches on the instruction cache, then emit a no-op. GCC
+  // currently has no support for prefetching the instruction cache, and
+  // prefetches are allowed to be completely ignored anyways. Revisit once
+  // __builtin_prefetch() accepts another argument for the `cache` to use, in
+  // the same way that llvm.prefetch does. In the same vein as above, mark the
+  // given addr as used so there's no complaints.
+  if (cache == Cache::Instruction)
+    {
+      Backend::var_expression (ctx.param_vars[0], UNDEF_LOCATION);
+
+      return;
+    }
+
+  // prefetching isn't pure and shouldn't be discarded after GIMPLE
+  TREE_READONLY (ctx.fn) = 0;
+  TREE_SIDE_EFFECTS (ctx.fn) = 1;
+
+  auto addr = Backend::var_expression (ctx.param_vars[0], UNDEF_LOCATION);
+
+  auto rw_flag = make_unsigned_long_tree (mode == Mode::Write ? 1 : 0);
+
+  auto prefetch_raw
+    = BuiltinsContext::get ().lookup_simple_builtin ("__builtin_prefetch");
+  rust_assert (prefetch_raw);
+
+  auto prefetch = build_fold_addr_expr_loc (UNKNOWN_LOCATION, *prefetch_raw);
+
+  auto prefetch_call = Backend::call_expression (prefetch,
+						 {addr, rw_flag,
+						  // locality arg
+						  make_unsigned_long_tree (3)},
+						 nullptr, UNDEF_LOCATION);
+
+  TREE_READONLY (prefetch_call) = 0;
+  TREE_SIDE_EFFECTS (prefetch_call) = 1;
+
+  ctx.add_statement (prefetch_call);
+}
+
 } // namespace inner
 
 Intrinsic::CompileFn
@@ -1071,6 +1306,78 @@ atomic_load (int ordering)
 }
 
 Intrinsic::CompileFn
+atomic_xadd (int ordering)
+{
+  return [ordering] (IntrinsicCtx &ctx) {
+    return inner::atomic_binary_op (ctx, "fetch_add", ordering);
+  };
+}
+
+Intrinsic::CompileFn
+atomic_xsub (int ordering)
+{
+  return [ordering] (IntrinsicCtx &ctx) {
+    return inner::atomic_binary_op (ctx, "fetch_sub", ordering);
+  };
+}
+
+Intrinsic::CompileFn
+atomic_and (int ordering)
+{
+  return [ordering] (IntrinsicCtx &ctx) {
+    return inner::atomic_binary_op (ctx, "fetch_and", ordering);
+  };
+}
+
+Intrinsic::CompileFn
+atomic_nand (int ordering)
+{
+  return [ordering] (IntrinsicCtx &ctx) {
+    return inner::atomic_binary_op (ctx, "fetch_nand", ordering);
+  };
+}
+
+Intrinsic::CompileFn
+atomic_or (int ordering)
+{
+  return [ordering] (IntrinsicCtx &ctx) {
+    return inner::atomic_binary_op (ctx, "fetch_or", ordering);
+  };
+}
+
+Intrinsic::CompileFn
+atomic_xor (int ordering)
+{
+  return [ordering] (IntrinsicCtx &ctx) {
+    return inner::atomic_binary_op (ctx, "fetch_xor", ordering);
+  };
+}
+Intrinsic::CompileFn
+atomic_compare_exchange (bool weak, int success_ordering, int failure_ordering)
+{
+  return [weak, success_ordering, failure_ordering] (IntrinsicCtx &ctx) {
+    return inner::atomic_compare_exchange (ctx, weak, success_ordering,
+					   failure_ordering);
+  };
+}
+
+Intrinsic::CompileFn
+atomic_minmax (AtomicMinMaxKind kind, int ordering)
+{
+  return [kind, ordering] (IntrinsicCtx &ctx) {
+    return inner::atomic_minmax (ctx, kind, ordering);
+  };
+}
+
+Intrinsic::CompileFn
+atomic_fence (bool is_multithread, int ordering)
+{
+  return [is_multithread, ordering] (IntrinsicCtx &ctx) {
+    return inner::atomic_fence (ctx, is_multithread, ordering);
+  };
+}
+
+Intrinsic::CompileFn
 unchecked_op (tree_code op)
 {
   return [op] (IntrinsicCtx &ctx) { return inner::unchecked_op (ctx, op); };
@@ -1093,6 +1400,14 @@ try_handler (bool is_new_api)
 {
   return [is_new_api] (IntrinsicCtx &ctx) {
     return inner::try_handler (ctx, is_new_api);
+  };
+}
+
+Intrinsic::CompileFn
+prefetch (Mode mode, Cache cache)
+{
+  return [mode, cache] (IntrinsicCtx &ctx) {
+    return inner::prefetch (ctx, mode, cache);
   };
 }
 
@@ -1194,6 +1509,30 @@ variant_count (IntrinsicCtx &ctx)
 void
 move_val_init (IntrinsicCtx &ctx)
 {
+  // NOTE: Per rustc 1.49, `move_val_init` has magic semantics - code is down
+  // below. We need to ensure that we have the correct behavior by doing a
+  // memcpy here.
+
+  // if let Some(sym::move_val_init) = intrinsic {
+  //     `move_val_init` has "magic" semantics - the second argument is always
+  //     evaluated "directly" into the first one.
+
+  //     let mut args = args.into_iter();
+  //     let ptr = args.next().expect("0 arguments to `move_val_init`");
+  //     let val = args.next().expect("1 argument to `move_val_init`");
+  //     assert!(args.next().is_none(), ">2 arguments to `move_val_init`");
+
+  //     let ptr = this.hir.mirror(ptr);
+  //     let ptr_ty = ptr.ty;
+  //     // Create an *internal* temp for the pointer, so that unsafety
+  //     // checking won't complain about the raw pointer assignment.
+  //     let ptr_temp = this
+  //         .local_decls
+  //         .push(LocalDecl::with_source_info(ptr_ty, source_info).internal());
+  //     let ptr_temp = Place::from(ptr_temp);
+  //     let block = unpack!(this.into(ptr_temp, block, ptr));
+  //     this.into(this.hir.tcx().mk_place_deref(ptr_temp), block, val)
+
   // Most intrinsic functions are pure - not `move_val_init`
   TREE_READONLY (ctx.fn) = 0;
   TREE_SIDE_EFFECTS (ctx.fn) = 1;
@@ -1268,60 +1607,6 @@ uninit (IntrinsicCtx &ctx)
   auto return_statement
     = Backend::return_statement (ctx.fn, dst, UNDEF_LOCATION);
   ctx.add_statement (return_statement);
-}
-
-void
-prefetch_read_data (IntrinsicCtx &ctx)
-{
-  return prefetch_data (ctx, Prefetch::Read);
-}
-void
-prefetch_write_data (IntrinsicCtx &ctx)
-{
-  return prefetch_data (ctx, Prefetch::Write);
-}
-
-void
-prefetch_data (IntrinsicCtx &ctx, Prefetch kind)
-{
-  // prefetching isn't pure and shouldn't be discarded after GIMPLE
-  TREE_READONLY (ctx.fn) = 0;
-  TREE_SIDE_EFFECTS (ctx.fn) = 1;
-
-  auto addr = Backend::var_expression (ctx.param_vars[0], UNDEF_LOCATION);
-
-  // The core library technically allows you to pass any i32 value as a
-  // locality, but LLVM will then complain if the value cannot be constant
-  // evaluated. For now, we ignore the locality argument and instead always
-  // pass `3` (the most restrictive value). This allows us to still have
-  // prefetch behavior, just not as granular as expected. In future Rust
-  // versions, we hope that prefetch intrinsics will be split up according to
-  // locality, similarly to atomic intrinsics.
-  // The solution is to try and perform constant folding for the locality
-  // argument, or instead of creating a new function definition, modify the call
-  // site directly This has the bad side-effect of creating warnings about
-  // `unused name - locality`, which we hack away here:
-  // TODO: Take care of handling locality properly
-  Backend::var_expression (ctx.param_vars[1], UNDEF_LOCATION);
-
-  auto rw_flag = make_unsigned_long_tree (kind == Prefetch::Write ? 1 : 0);
-
-  auto prefetch_raw
-    = BuiltinsContext::get ().lookup_simple_builtin ("__builtin_prefetch");
-  rust_assert (prefetch_raw);
-
-  auto prefetch = build_fold_addr_expr_loc (UNKNOWN_LOCATION, *prefetch_raw);
-
-  auto prefetch_call = Backend::call_expression (prefetch,
-						 {addr, rw_flag,
-						  // locality arg
-						  make_unsigned_long_tree (3)},
-						 nullptr, UNDEF_LOCATION);
-
-  TREE_READONLY (prefetch_call) = 0;
-  TREE_SIDE_EFFECTS (prefetch_call) = 1;
-
-  ctx.add_statement (prefetch_call);
 }
 
 void
@@ -1873,6 +2158,21 @@ exact_div_handler (IntrinsicCtx &ctx)
 }
 
 void
+nontemporal_store (IntrinsicCtx &ctx)
+{
+  // https://doc.rust-lang.org/std/intrinsics/fn.nontemporal_store.html
+  // Equivalent to ptr.write(value), but with an extra performance hint.
+  // AFAICT, GCC currently has no way to indicate that a write like this
+  // *should* be nontemporal - there are no tree attributes for it, and the code
+  // to check whether a store is nontemporal (nontemporal_store_p in
+  // tree-ssa-loop-prefetch.cc) checks manually if the store upholds certain
+  // conditions - it does not account for a flag on the `tree` or anything like
+  // that.
+
+  return move_val_init (ctx);
+}
+
+void
 float_to_int_unchecked (IntrinsicCtx &ctx)
 {
   auto &dst_param = ctx.fntype.get_substs ().at (1);
@@ -1914,6 +2214,45 @@ breakpoint (IntrinsicCtx &ctx)
   TREE_READONLY (ctx.fn) = 0;
   TREE_USED (ctx.fn) = 1;
   TREE_SIDE_EFFECTS (ctx.fn) = 1;
+}
+
+void
+ptr_offset_from (IntrinsicCtx &ctx)
+{
+  // Per offset_from's documentation
+  // https://doc.rust-lang.org/std/primitive.pointer.html#method.offset_from
+  //
+  // This calculates the distance between two pointers in terms of units of `T`
+  // - the distance in bytes divided by `size_of::<T>()`
+
+  auto &param_mapping = ctx.fntype.get_substs ().at (0);
+  auto param_tyty = param_mapping.get_param_ty ();
+  auto resolved_tyty = param_tyty->resolve ();
+  tree ty = TyTyResolveCompile::compile (ctx.inner (), resolved_tyty);
+
+  auto pointee_size_unsigned = TYPE_SIZE_UNIT (ty);
+  auto pointee_size
+    = Backend::convert_expression (signed_size_type_node, pointee_size_unsigned,
+				   ctx.loc);
+
+  auto addr = Backend::var_expression (ctx.param_vars[0], ctx.loc);
+  auto base = Backend::var_expression (ctx.param_vars[1], ctx.loc);
+
+  // Convert the pointers to integers
+  auto addr_int
+    = Backend::convert_expression (signed_size_type_node, addr, ctx.loc);
+  auto base_int
+    = Backend::convert_expression (signed_size_type_node, base, ctx.loc);
+
+  auto byte_diff = Backend::arithmetic_or_logical_expression (
+    ArithmeticOrLogicalOperator::SUBTRACT, addr_int, base_int, ctx.loc);
+
+  auto result = build2_loc (ctx.loc, EXACT_DIV_EXPR, signed_size_type_node,
+			    byte_diff, pointee_size);
+
+  auto return_stmt = Backend::return_statement (ctx.fn, result, ctx.loc);
+
+  ctx.add_statement (return_stmt);
 }
 
 } // namespace handlers

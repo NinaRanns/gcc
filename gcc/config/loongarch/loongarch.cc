@@ -799,12 +799,9 @@ loongarch_setup_incoming_varargs (cumulative_args_t cum,
 static void
 loongarch_set_frame_expr (rtx frame_pattern)
 {
-  rtx insn;
-
-  insn = get_last_insn ();
+  rtx_insn *insn = get_last_insn ();
   RTX_FRAME_RELATED_P (insn) = 1;
-  REG_NOTES (insn) = alloc_EXPR_LIST (REG_FRAME_RELATED_EXPR, frame_pattern,
-				      REG_NOTES (insn));
+  add_reg_note (insn, REG_FRAME_RELATED_EXPR, frame_pattern);
 }
 
 /* Return a frame-related rtx that stores REG at MEM.
@@ -902,23 +899,28 @@ loongarch_compute_frame_info (void)
   frame = &cfun->machine->frame;
   memset (frame, 0, sizeof (*frame));
 
-  /* Find out which GPRs we need to save.  */
-  for (regno = GP_REG_FIRST; regno <= GP_REG_LAST; regno++)
-    if (loongarch_save_reg_p (regno))
-      frame->mask |= 1 << (regno - GP_REG_FIRST), num_x_saved++;
+  /* Naked functions do not save any registers: the asm body manages the
+     register and stack state itself.  */
+  if (!cfun->machine->naked_p)
+    {
+      /* Find out which GPRs we need to save.  */
+      for (regno = GP_REG_FIRST; regno <= GP_REG_LAST; regno++)
+	if (loongarch_save_reg_p (regno))
+	  frame->mask |= 1 << (regno - GP_REG_FIRST), num_x_saved++;
 
-  /* If this function calls eh_return, we must also save and restore the
-     EH data registers.  */
-  if (crtl->calls_eh_return)
-    for (i = 0; (regno = EH_RETURN_DATA_REGNO (i)) != INVALID_REGNUM; i++)
-      frame->mask |= 1 << (regno - GP_REG_FIRST), num_x_saved++;
+      /* If this function calls eh_return, we must also save and restore the
+	 EH data registers.  */
+      if (crtl->calls_eh_return)
+	for (i = 0; (regno = EH_RETURN_DATA_REGNO (i)) != INVALID_REGNUM; i++)
+	  frame->mask |= 1 << (regno - GP_REG_FIRST), num_x_saved++;
 
-  /* Find out which FPRs we need to save.  This loop must iterate over
-     the same space as its companion in loongarch_for_each_saved_reg.  */
-  if (TARGET_HARD_FLOAT)
-    for (regno = FP_REG_FIRST; regno <= FP_REG_LAST; regno++)
-      if (loongarch_save_reg_p (regno))
-	frame->fmask |= 1 << (regno - FP_REG_FIRST), num_f_saved++;
+      /* Find out which FPRs we need to save.  This loop must iterate over
+	 the same space as its companion in loongarch_for_each_saved_reg.  */
+      if (TARGET_HARD_FLOAT)
+	for (regno = FP_REG_FIRST; regno <= FP_REG_LAST; regno++)
+	  if (loongarch_save_reg_p (regno))
+	    frame->fmask |= 1 << (regno - FP_REG_FIRST), num_f_saved++;
+    }
 
   /* At the bottom of the frame are any outgoing stack arguments.  */
   offset = LARCH_STACK_ALIGN (crtl->outgoing_args_size);
@@ -1063,7 +1065,7 @@ loongarch_for_each_saved_reg (HOST_WIDE_INT sp_offset,
    how to force Pmode objects into the constant pool even when the
    constant pool address is not itself legitimate.  */
 
-rtx
+rtx_insn *
 loongarch_emit_move (rtx dest, rtx src)
 {
   return (can_create_pseudo_p () ? emit_move_insn (dest, src)
@@ -1084,10 +1086,8 @@ loongarch_save_reg (rtx reg, rtx mem)
 static void
 loongarch_restore_reg (rtx reg, rtx mem)
 {
-  rtx insn = loongarch_emit_move (reg, mem);
-  rtx dwarf = NULL_RTX;
-  dwarf = alloc_reg_note (REG_CFA_RESTORE, reg, dwarf);
-  REG_NOTES (insn) = dwarf;
+  rtx_insn *insn = loongarch_emit_move (reg, mem);
+  add_reg_note (insn, REG_CFA_RESTORE, reg);
 
   RTX_FRAME_RELATED_P (insn) = 1;
 }
@@ -1288,6 +1288,16 @@ loongarch_output_probe_stack_range (rtx reg1, rtx reg2, rtx reg3)
   return "";
 }
 
+/* Return true if FUNC is a naked function.  */
+
+static bool
+loongarch_naked_function_p (tree func)
+{
+  if (func == NULL_TREE)
+    func = current_function_decl;
+  return lookup_attribute ("naked", DECL_ATTRIBUTES (func)) != NULL;
+}
+
 /* Expand the "prologue" pattern.  */
 
 void
@@ -1299,6 +1309,15 @@ loongarch_expand_prologue (void)
 
   if (flag_stack_usage_info)
     current_function_static_stack_size = size;
+
+  /* Naked functions have no prologue: the asm body takes care of the
+     stack itself.  */
+  if (loongarch_naked_function_p (current_function_decl))
+    {
+      if (flag_stack_usage_info)
+	current_function_static_stack_size = 0;
+      return;
+    }
 
   /* Save the registers.  */
   if ((frame->mask | frame->fmask) != 0)
@@ -1447,11 +1466,21 @@ loongarch_expand_epilogue (int style)
   HOST_WIDE_INT step1 = frame->total_size;
   HOST_WIDE_INT step2 = 0;
   rtx ra = gen_rtx_REG (Pmode, RETURN_ADDR_REGNUM);
-  rtx insn;
+  rtx_insn *insn;
 
   /* We need to add memory barrier to prevent read from deallocated stack.  */
   bool need_barrier_p
     = (get_frame_size () + cfun->machine->frame.arg_pointer_offset) != 0;
+
+  /* Naked functions have no epilogue either.  The compiler still needs
+     a return insn to terminate the RTL, but its assembly output is
+     suppressed below so the asm body fully controls the return.  */
+  if (loongarch_naked_function_p (current_function_decl))
+    {
+      gcc_assert (style == NORMAL_RETURN);
+      emit_jump_insn (gen_return ());
+      return;
+    }
 
   /* Handle simple returns.  */
   if (style == NORMAL_RETURN && loongarch_can_use_return_insn ())
@@ -4067,6 +4096,43 @@ loongarch_address_cost (rtx addr, machine_mode mode,
 				    la_addr_reg_reg_cost);
 }
 
+static bool
+loongarch_cost_bstrins_for_any_or_plus (rtx x, machine_mode mode,
+					int *total, bool speed)
+{
+  rtx op[2] = {XEXP (x, 0), XEXP (x, 1)};
+
+  if (GET_CODE (op[0]) == AND && GET_CODE (op[1]) == AND
+      && (mode == SImode || (TARGET_64BIT && mode == DImode)))
+    {
+      rtx rtx_mask0 = XEXP (op[0], 1), rtx_mask1 = XEXP (op[1], 1);
+      if (CONST_INT_P (rtx_mask0) && CONST_INT_P (rtx_mask1))
+	{
+	  unsigned HOST_WIDE_INT mask0 = UINTVAL (rtx_mask0);
+	  unsigned HOST_WIDE_INT mask1 = UINTVAL (rtx_mask1);
+	  if (loongarch_use_bstrins_for_ior_with_mask_1 (mode,
+							 mask0,
+							 mask1))
+	    {
+	      /* A bstrins instruction.  */
+	      *total = COSTS_N_INSNS (1);
+
+	      /* A srai instruction.  */
+	      if (low_bitmask_len (mode, mask0) == -1
+		  && low_bitmask_len (mode, mask1) == -1)
+		*total += COSTS_N_INSNS (1);
+
+	      for (int i = 0; i < 2; i++)
+		*total += set_src_cost (XEXP (op[i], 0), mode, speed);
+
+	      return true;
+	    }
+	}
+    }
+
+  return false;
+}
+
 /* Implement TARGET_RTX_COSTS.  */
 
 static bool
@@ -4087,6 +4153,10 @@ loongarch_rtx_costs (rtx x, machine_mode mode, int outer_code,
 
   switch (code)
     {
+    case IF_THEN_ELSE:
+      *total = COSTS_N_INSNS (1);
+      return true;
+
     case CONST_INT:
       if (TARGET_64BIT && outer_code == AND && UINTVAL (x) == 0xffffffff)
 	{
@@ -4183,45 +4253,18 @@ loongarch_rtx_costs (rtx x, machine_mode mode, int outer_code,
 	  return true;
 	}
 
-      /* Fall through.  */
-
-    case IOR:
-      {
-	rtx op[2] = {XEXP (x, 0), XEXP (x, 1)};
-	if (GET_CODE (op[0]) == AND && GET_CODE (op[1]) == AND
-	    && (mode == SImode || (TARGET_64BIT && mode == DImode)))
-	  {
-	    rtx rtx_mask0 = XEXP (op[0], 1), rtx_mask1 = XEXP (op[1], 1);
-	    if (CONST_INT_P (rtx_mask0) && CONST_INT_P (rtx_mask1))
-	      {
-		unsigned HOST_WIDE_INT mask0 = UINTVAL (rtx_mask0);
-		unsigned HOST_WIDE_INT mask1 = UINTVAL (rtx_mask1);
-		if (loongarch_use_bstrins_for_ior_with_mask_1 (mode,
-							       mask0,
-							       mask1))
-		  {
-		    /* A bstrins instruction */
-		    *total = COSTS_N_INSNS (1);
-
-		    /* A srai instruction */
-		    if (low_bitmask_len (mode, mask0) == -1
-			&& low_bitmask_len (mode, mask1) == -1)
-		      *total += COSTS_N_INSNS (1);
-
-		    for (int i = 0; i < 2; i++)
-		      *total += set_src_cost (XEXP (op[i], 0), mode, speed);
-
-		    return true;
-		  }
-	      }
-	  }
-      }
-
-      /* Fall through.  */
-    case XOR:
       /* Double-word operations use two single-word operations.  */
-      *total = loongarch_binary_cost (x, COSTS_N_INSNS (1), COSTS_N_INSNS (2),
-				      speed);
+      *total = loongarch_binary_cost (x, COSTS_N_INSNS (1),
+				      COSTS_N_INSNS (2), speed);
+      return true;
+    case IOR:
+    case XOR:
+      if (loongarch_cost_bstrins_for_any_or_plus (x, mode, total, speed))
+	return true;
+
+      /* Double-word operations use two single-word operations.  */
+      *total = loongarch_binary_cost (x, COSTS_N_INSNS (1),
+				      COSTS_N_INSNS (2), speed);
       return true;
 
     case LSHIFTRT:
@@ -4317,6 +4360,26 @@ loongarch_rtx_costs (rtx x, machine_mode mode, int outer_code,
 
 	  switch (code_lhs)
 	    {
+	    case AND:
+	      if (CONST_INT_P (XEXP (lhs, 1))
+		  && GET_CODE (XEXP (x, 1)) == ASHIFT)
+		{
+		  unsigned HOST_WIDE_INT mask = UINTVAL (XEXP (lhs, 1));
+		  rtx rhs = XEXP (x, 1);
+		  if (CONST_INT_P (XEXP (rhs, 1))
+		      && (HWIT_1U << INTVAL (XEXP (rhs, 1))) - 1 == mask)
+		    {
+		      /* This is a bstrins instruction.  */
+		      *total = COSTS_N_INSNS (1);
+		      *total += set_src_cost (XEXP (lhs, 0), mode, speed);
+		      *total += set_src_cost (XEXP (rhs, 0), mode, speed);
+		      return true;
+		    }
+		}
+	      if (loongarch_cost_bstrins_for_any_or_plus (x, mode, total,
+							  speed))
+		return true;
+	      break;
 	    case ASHIFT:
 	      if (CONST_INT_P (XEXP (lhs, 1)))
 		shamt = INTVAL (XEXP (lhs, 1));
@@ -5257,7 +5320,7 @@ loongarch_output_move (rtx *operands)
   if ((lsx_p || lasx_p)
       && dest_code == REG && FP_REG_P (REGNO (dest))
       && src_code == CONST_VECTOR
-      && CONST_INT_P (CONST_VECTOR_ELT (src, 0)))
+      && CONST_SCALAR_INT_P (CONST_VECTOR_ELT (src, 0)))
     {
       operands[1] = loongarch_const_vector_vldi (src, mode);
       gcc_assert (operands[1]);
@@ -5971,6 +6034,15 @@ loongarch_expand_conditional_move (rtx *operands)
 	{
 	  op0 = loongarch_zero_if_equal (op0, op1);
 	  op1 = const0_rtx;
+
+	  if (FLOAT_MODE_P (mode))
+	    {
+	      rtx target = gen_reg_rtx (GET_MODE (op0));
+	      rtx zero = force_reg (GET_MODE (op0), const0_rtx);
+	      loongarch_emit_int_order_test (LTU, NULL, target, zero, op0);
+	      op0 = target;
+	    }
+
 	  /* For EQ, set target to 1 if op0 and op1 are the same,
 	     otherwise set to 0.
 	     For NE, set target to 0 if op0 and op1 are the same,
@@ -6022,6 +6094,18 @@ loongarch_expand_conditional_move (rtx *operands)
       mode = DImode;
     }
 
+  /* Transfer integer comparison result to fcc.  */
+  if (INTEGRAL_MODE_P (GET_MODE (op0)) && FLOAT_MODE_P (mode))
+    {
+      rtx tmp = op0;
+      op0 = gen_reg_rtx (FCCmode);
+      emit_move_insn (op0, gen_lowpart (FCCmode, tmp));
+      if (code != NE)
+	{
+	  std::swap (operands[2], operands[3]);
+	  code = NE;
+	}
+    }
   rtx cond = gen_rtx_fmt_ee (code, GET_MODE (op0), op0, op1);
   /* There is no direct support for general conditional GP move involving
      two registers using SEL.  */
@@ -6090,8 +6174,31 @@ static bool
 loongarch_function_ok_for_sibcall (tree decl ATTRIBUTE_UNUSED,
 				   tree exp ATTRIBUTE_UNUSED)
 {
+  /* Don't use sibcall for naked functions.  */
+  if (loongarch_naked_function_p (current_function_decl))
+    return false;
+
   /* Always OK.  */
   return true;
+}
+
+/* Implement TARGET_ALLOCATE_STACK_SLOTS_FOR_ARGS.  */
+
+static bool
+loongarch_allocate_stack_slots_for_args (void)
+{
+  /* Naked functions should not allocate stack slots for arguments.  */
+  return !loongarch_naked_function_p (current_function_decl);
+}
+
+/* Implement TARGET_WARN_FUNC_RETURN.  */
+
+static bool
+loongarch_warn_func_return (tree decl)
+{
+  /* Naked functions are implemented entirely in assembly, including the
+     return sequence, so suppress warnings about this.  */
+  return !loongarch_naked_function_p (decl);
 }
 
 static machine_mode
@@ -7546,7 +7653,8 @@ loongarch_move_to_gpr_cost (reg_class_t from)
       return 4;
 
     case FCC_REGS:
-      return loongarch_cost->movcf2gr;
+      /* MOVCF2GR or MOVCF2FR + MOVFR2GR.  */
+      return MIN (loongarch_cost->movcf2gr, COSTS_N_INSNS (2));
 
     default:
       return 0;
@@ -7571,7 +7679,8 @@ loongarch_move_from_gpr_cost (reg_class_t to)
       return 4;
 
     case FCC_REGS:
-      return loongarch_cost->movgr2cf;
+      /* MOVGR2CF or MOVGR2FR + MOVFR2CF.  */
+      return MIN (loongarch_cost->movgr2cf, COSTS_N_INSNS (2));
 
     default:
       return 0;
@@ -7657,7 +7766,7 @@ loongarch_secondary_reload (bool in_p ATTRIBUTE_UNUSED, rtx x,
 	  auto fn = in_p ? loongarch_move_from_gpr_cost
 			 : loongarch_move_to_gpr_cost;
 
-	  if (fn (FCC_REGS) > fn (FP_REGS) + COSTS_N_INSNS (1))
+	  if (fn (FCC_REGS) > COSTS_N_INSNS (1))
 	    return FP_REGS;
 
 	  return GP_REG_P (regno) ? NO_REGS : GR_REGS;
@@ -7668,7 +7777,7 @@ loongarch_secondary_reload (bool in_p ATTRIBUTE_UNUSED, rtx x,
 	  auto fn = in_p ? loongarch_move_to_gpr_cost
 			 : loongarch_move_from_gpr_cost;
 
-	  if (fn (FCC_REGS) > fn (FP_REGS) + COSTS_N_INSNS (1))
+	  if (fn (FCC_REGS) > COSTS_N_INSNS (1))
 	    return FP_REGS;
 
 	  return NO_REGS;
@@ -8369,6 +8478,11 @@ loongarch_set_current_function (tree fndecl)
 
   loongarch_previous_fndecl = fndecl;
 
+  /* Only query decl attributes for real functions; during error
+     recovery the hook can be invoked with an error_mark_node.  */
+  if (fndecl != error_mark_node && cfun && cfun->machine)
+    cfun->machine->naked_p = loongarch_naked_function_p (fndecl);
+
   if (new_tree != old_tree)
     /* According to the settings of the functions attribute and pragma,
        the options is corrected.  */
@@ -8643,6 +8757,25 @@ loongarch_expand_vselect_vconcat (rtx target, rtx op0, rtx op1,
   return loongarch_expand_vselect (target, x, perm, nelt, testing_p);
 }
 
+/* Handle an attribute requiring a FUNCTION_DECL;
+   arguments as in struct attribute_spec.handler.  */
+
+static tree
+loongarch_handle_fndecl_attribute (tree *node, tree name,
+				   tree args ATTRIBUTE_UNUSED,
+				   int flags ATTRIBUTE_UNUSED,
+				   bool *no_add_attrs)
+{
+  if (TREE_CODE (*node) != FUNCTION_DECL)
+    {
+      warning (OPT_Wattributes, "%qE attribute only applies to functions",
+	       name);
+      *no_add_attrs = true;
+    }
+
+  return NULL_TREE;
+}
+
 static tree
 loongarch_handle_model_attribute (tree *node, tree name, tree arg, int,
 				  bool *no_add_attrs)
@@ -8716,6 +8849,9 @@ TARGET_GNU_ATTRIBUTES (loongarch_attribute_table,
 {
   /* { name, min_len, max_len, decl_req, type_req, fn_type_req,
        affects_type_identity, handler, exclude } */
+  /* The attribute telling no prologue/epilogue.  */
+  { "naked", 0, 0, true, false, false, false,
+    loongarch_handle_fndecl_attribute, NULL },
   { "model", 1, 1, true, false, false, false,
     loongarch_handle_model_attribute, NULL }
 });
@@ -8805,8 +8941,8 @@ loongarch_components_for_bb (basic_block bb)
   function_abi_aggregator callee_abis;
   rtx_insn *insn;
   FOR_BB_INSNS (bb, insn)
-    if (CALL_P (insn))
-      callee_abis.note_callee_abi (insn_callee_abi (insn));
+    if (auto call = dyn_cast<rtx_call_insn *> (insn))
+      callee_abis.note_callee_abi (insn_callee_abi (call));
 
   HARD_REG_SET extra_caller_saves =
     callee_abis.caller_save_regs (*crtl->abi);
@@ -9265,8 +9401,9 @@ loongarch_expand_vec_interleave (rtx target, rtx op0, rtx op1, bool high_p)
 
 void
 loongarch_expand_vec_widen_hilo (rtx dest, rtx op1, rtx op2,
-				 bool high_p, rtx (*fn_even) (rtx, rtx, rtx),
-				 rtx (*fn_odd) (rtx, rtx, rtx))
+				 bool high_p,
+				 rtx_insn *(*fn_even) (rtx, rtx, rtx),
+				 rtx_insn *(*fn_odd) (rtx, rtx, rtx))
 {
   machine_mode wmode = GET_MODE (dest);
   machine_mode mode = GET_MODE (op1);
@@ -10472,7 +10609,7 @@ loongarch_expand_vector_init (rtx target, rtx vals)
   /* Copy two elements of vals to target vector.  */
   typedef rtx (*loongarch_vec_repl2_fn) (rtx, rtx, rtx);
   /* Insert scalar operands into the specified position of the vector.  */
-  typedef rtx (*loongarch_vec_set_fn) (rtx, rtx, rtx);
+  typedef rtx_insn *(*loongarch_vec_set_fn) (rtx, rtx, rtx);
   /* Copy 64bit lowpart to highpart.  */
   typedef rtx (*loongarch_vec_mirror_fn) (rtx, rtx, rtx);
   /* Merge lowpart and highpart into target.  */
@@ -12241,6 +12378,11 @@ loongarch_output_asm_load_canary (rtx reg, rtx canary, rtx tmp)
 
 #undef TARGET_FUNCTION_OK_FOR_SIBCALL
 #define TARGET_FUNCTION_OK_FOR_SIBCALL loongarch_function_ok_for_sibcall
+#undef TARGET_ALLOCATE_STACK_SLOTS_FOR_ARGS
+#define TARGET_ALLOCATE_STACK_SLOTS_FOR_ARGS \
+  loongarch_allocate_stack_slots_for_args
+#undef TARGET_WARN_FUNC_RETURN
+#define TARGET_WARN_FUNC_RETURN loongarch_warn_func_return
 
 #undef TARGET_VALID_POINTER_MODE
 #define TARGET_VALID_POINTER_MODE loongarch_valid_pointer_mode

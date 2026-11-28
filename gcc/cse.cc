@@ -2104,7 +2104,7 @@ rehash_using_reg (rtx x)
    register in INSN.  Also update their TICK values.  */
 
 static void
-invalidate_for_call (rtx_insn *insn)
+invalidate_for_call (rtx_call_insn *insn)
 {
   unsigned int regno;
   unsigned hash;
@@ -2726,6 +2726,15 @@ exp_equiv_p (const_rtx x, const_rtx y, int validate, bool for_gcse)
 	}
       break;
 
+    case SUBREG:
+      /* Two SUBREGs of the same REG are not interchangeable if they differ
+	 in their promotion state.  */
+      if (SUBREG_PROMOTED_VAR_P (x) != SUBREG_PROMOTED_VAR_P (y)
+	  || (SUBREG_PROMOTED_VAR_P (x)
+	      && SUBREG_PROMOTED_GET (x) != SUBREG_PROMOTED_GET (y)))
+	return false;
+      break;
+
     /*  For commutative operations, check both orders.  */
     case PLUS:
     case MULT:
@@ -2898,7 +2907,14 @@ canon_reg (rtx x, rtx_insn *insn)
 
 	    if (validate_subreg (GET_MODE (x), GET_MODE (inner),
 				 inner, SUBREG_BYTE (x)))
-	      validate_change (insn, &SUBREG_REG (x), inner, 1);
+	      {
+		/* This is going to re-use the existing SUBREG
+		   expression, but the substitution may make the
+		   previously known promotion state invalid.  */
+		validate_change (insn, &SUBREG_REG (x), inner, 1);
+		if (GET_CODE (x) == SUBREG)
+		  SUBREG_PROMOTED_VAR_P (x) = 0;
+	      }
 	  }
 	return x;
       }
@@ -4444,11 +4460,11 @@ canonicalize_insn (rtx_insn *insn, vec<struct set> *psets)
   rtx x = PATTERN (insn);
   int i;
 
-  if (CALL_P (insn))
+  if (auto call = dyn_cast<rtx_call_insn *> (insn))
     {
-      for (tem = CALL_INSN_FUNCTION_USAGE (insn); tem; tem = XEXP (tem, 1))
+      for (tem = CALL_INSN_FUNCTION_USAGE (call); tem; tem = XEXP (tem, 1))
 	if (GET_CODE (XEXP (tem, 0)) != SET)
-	  XEXP (tem, 0) = canon_reg (XEXP (tem, 0), insn);
+	  XEXP (tem, 0) = canon_reg (XEXP (tem, 0), call);
     }
 
   if (GET_CODE (x) == SET && GET_CODE (SET_SRC (x)) == CALL)
@@ -5905,18 +5921,18 @@ cse_insn (rtx_insn *insn)
   /* Some registers are invalidated by subroutine calls.  Memory is
      invalidated by non-constant calls.  */
 
-  if (CALL_P (insn))
+  if (auto call = dyn_cast<rtx_call_insn *> (insn))
     {
-      if (!(RTL_CONST_OR_PURE_CALL_P (insn)))
+      if (!(RTL_CONST_OR_PURE_CALL_P (call)))
 	invalidate_memory ();
       else
 	/* For const/pure calls, invalidate any argument slots, because
 	   those are owned by the callee.  */
-	for (tem = CALL_INSN_FUNCTION_USAGE (insn); tem; tem = XEXP (tem, 1))
+	for (tem = CALL_INSN_FUNCTION_USAGE (call); tem; tem = XEXP (tem, 1))
 	  if (GET_CODE (XEXP (tem, 0)) == USE
 	      && MEM_P (XEXP (XEXP (tem, 0), 0)))
 	    invalidate (XEXP (XEXP (tem, 0), 0), VOIDmode);
-      invalidate_for_call (insn);
+      invalidate_for_call (call);
     }
 
   /* Now invalidate everything set by this instruction.
@@ -7155,17 +7171,18 @@ count_reg_usage (rtx x, int *counts, rtx dest, int incr)
       /* We expect dest to be NULL_RTX here.  If the insn may throw,
 	 or if it cannot be deleted due to side-effects, mark this fact
 	 by setting DEST to pc_rtx.  */
-      if ((!cfun->can_delete_dead_exceptions && !insn_nothrow_p (x))
+      if ((!cfun->can_delete_dead_exceptions
+	   && !insn_nothrow_p (as_a <rtx_insn *> (x)))
 	  || side_effects_p (PATTERN (x)))
 	dest = pc_rtx;
-      if (code == CALL_INSN)
-	count_reg_usage (CALL_INSN_FUNCTION_USAGE (x), counts, dest, incr);
+      if (auto call = dyn_cast<rtx_call_insn *> (x))
+	count_reg_usage (CALL_INSN_FUNCTION_USAGE (call), counts, dest, incr);
       count_reg_usage (PATTERN (x), counts, dest, incr);
 
       /* Things used in a REG_EQUAL note aren't dead since loop may try to
 	 use them.  */
 
-      note = find_reg_equal_equiv_note (x);
+      note = find_reg_equal_equiv_note (as_a <rtx_insn *> (x));
       if (note)
 	{
 	  rtx eqv = XEXP (note, 0);

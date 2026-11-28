@@ -239,7 +239,6 @@
     UNSPEC_CRC32H
     UNSPEC_CRC32W
     UNSPEC_CRC32X
-    UNSPEC_DUP
     UNSPEC_FCVTZS
     UNSPEC_FCVTZU
     UNSPEC_FJCVTZS
@@ -266,23 +265,10 @@
     UNSPEC_STP
     UNSPEC_LDP_FST
     UNSPEC_LDP_SND
-    UNSPEC_LD1
-    UNSPEC_LD1_DUP
-    UNSPEC_LD1x2
-    UNSPEC_LD1x3
-    UNSPEC_LD1x4
-    UNSPEC_LD2
-    UNSPEC_LD2_DREG
-    UNSPEC_LD2_DUP
-    UNSPEC_LD3
-    UNSPEC_LD3_DREG
-    UNSPEC_LD3_DUP
-    UNSPEC_LD4
-    UNSPEC_LD4_DREG
-    UNSPEC_LD4_DUP
-    UNSPEC_LD2_LANE
-    UNSPEC_LD3_LANE
-    UNSPEC_LD4_LANE
+    UNSPEC_LOAD_MULTIPLE
+    UNSPEC_LOAD_INTERLEAVED
+    UNSPEC_LOAD_LANE
+    UNSPEC_LOAD_DUP
     UNSPEC_LD64B
     UNSPEC_ST64B
     UNSPEC_ST64BV
@@ -301,23 +287,14 @@
     UNSPEC_REV_PRED
     UNSPEC_SADALP
     UNSPEC_SCVTF
-    UNSPEC_SET_LANE
     UNSPEC_SETMEM
     UNSPEC_SISD_NEG
     UNSPEC_SISD_SSHL
     UNSPEC_SISD_USHL
     UNSPEC_SSHL_2S
-    UNSPEC_ST1
-    UNSPEC_ST1_LANE
-    UNSPEC_ST1x2
-    UNSPEC_ST1x3
-    UNSPEC_ST1x4
-    UNSPEC_ST2
-    UNSPEC_ST3
-    UNSPEC_ST4
-    UNSPEC_ST2_LANE
-    UNSPEC_ST3_LANE
-    UNSPEC_ST4_LANE
+    UNSPEC_STORE_MULTIPLE
+    UNSPEC_STORE_INTERLEAVED
+    UNSPEC_STORE_LANE
     UNSPEC_TLS
     UNSPEC_TLSDESC
     UNSPEC_TLSLE12
@@ -646,6 +623,14 @@
 		  (match_test "TARGET_SB") (const_int 8)]
 		 (const_int 12))
 
+	 ;; A shared jump table may have to reach its base with ADRP and
+	 ;; ADD rather than ADR, which is one instruction more.
+	 (and (eq_attr "sls_length" "casesi")
+	      (match_test "aarch64_casesi_far_base_p (insn)"))
+	   (cond [(match_test "!aarch64_harden_sls_retbr_p ()") (const_int 20)
+		  (match_test "TARGET_SB") (const_int 24)]
+		 (const_int 28))
+
 	 (eq_attr "sls_length" "casesi")
 	   (cond [(match_test "!aarch64_harden_sls_retbr_p ()") (const_int 16)
 		  (match_test "TARGET_SB") (const_int 20)]
@@ -702,6 +687,7 @@
 (include "thunderx2t99.md")
 (include "tsv110.md")
 (include "thunderx3t110.md")
+(include "hip12.md")
 
 ;; Dispatch scheduling
 (include "neoversev2.md")
@@ -3272,6 +3258,20 @@
   [(set_attr "type" "alus_sreg")]
 )
 
+(define_insn "*aarch64_<sra_op>sra_ndi"
+  [(set (match_operand:DI 0 "register_operand")
+	(plus:DI
+	  (SHIFTRT:DI
+	    (match_operand:DI 1 "register_operand")
+	    (match_operand:QI 2 "aarch64_simd_shift_imm_offset_di"))
+	  (match_operand:DI 3 "register_operand")))]
+  ""
+  {@ [ cons: =0 , 1 , 2 , 3 ; attrs: type                , arch ]
+     [ r        , r , n , r ; alu_shift_imm_other , *    ] add\t%x0, %x3, %x1, <shift> %2
+     [ w        , w , n , 0 ; neon_shift_acc      , simd ] <sra_op>sra\t%d0, %d1, %2
+  }
+)
+
 (define_insn "*add_<shift>_<mode>"
   [(set (match_operand:GPI 0 "register_operand" "=r")
 	(plus:GPI (ASHIFT:GPI (match_operand:GPI 1 "register_operand" "r")
@@ -4399,6 +4399,28 @@
   [(set_attr "type" "mul")]
 )
 
+;; Unsigned saturating multiplication: test the upper half of the full
+;; product to select either its low half or UINT32_MAX.
+(define_expand "usmulsi3"
+  [(set (match_operand:SI 0 "register_operand")
+	(us_mult:SI (match_operand:SI 1 "register_operand")
+		    (match_operand:SI 2 "register_operand")))]
+  ""
+{
+  rtx product = gen_reg_rtx (DImode);
+  emit_insn (gen_umulsidi3 (product, operands[1], operands[2]));
+
+  rtx high = gen_rtx_ZERO_EXTRACT (DImode, product, GEN_INT (32),
+				   GEN_INT (32));
+  rtx cc_reg = aarch64_gen_compare_reg (EQ, high, const0_rtx);
+  rtx cond = gen_rtx_EQ (VOIDmode, cc_reg, const0_rtx);
+  rtx low = gen_lowpart (SImode, product);
+  emit_insn (gen_rtx_SET (operands[0],
+			  gen_rtx_IF_THEN_ELSE (SImode, cond, low,
+						constm1_rtx)));
+  DONE;
+})
+
 (define_insn "madd<mode>"
   [(set (match_operand:GPI 0 "register_operand" "=r")
 	(plus:GPI (mult:GPI (match_operand:GPI 1 "register_operand" "r")
@@ -4640,6 +4662,32 @@
 						(const_int 0))
 			      (match_dup 3)
 			      (match_dup 1)))]
+  {
+    if (GET_CODE (operands[3]) == SCRATCH)
+      operands[3] = gen_reg_rtx (<MODE>mode);
+  }
+)
+
+(define_insn_and_split "*aarch64_conditional_subtract<mode>"
+  [(set (match_operand:GPI 0 "register_operand" "=r")
+	(minus:GPI (match_operand:GPI 1 "register_operand" "r")
+	    (if_then_else:GPI (geu (match_dup 1)
+		    (match_operand:GPI 2 "register_operand" "r"))
+		(match_dup 2) (const_int 0))))
+   (clobber (match_scratch:GPI 3 "=r"))
+   (clobber (reg:CC CC_REGNUM))]
+  ""
+  "#"
+  "&& 1"
+  [(parallel
+      [(set (reg:CC CC_REGNUM)
+	    (compare:CC
+		(match_dup 1) (match_dup 2)))
+       (set (match_dup 3)
+	    (minus:GPI (match_dup 1) (match_dup 2)))])
+   (set (match_dup 0)
+	(if_then_else:GPI (geu (reg:CC CC_REGNUM) (const_int 0))
+	    (match_dup 3) (match_dup 1)))]
   {
     if (GET_CODE (operands[3]) == SCRATCH)
       operands[3] = gen_reg_rtx (<MODE>mode);
@@ -5042,7 +5090,8 @@
     else
       /* Otherwise, generate table-based CRC.  */
       expand_reversed_crc_table_based (operands[0], operands[1], operands[2],
-				       operands[3], <ALLI:MODE>mode);
+				       operands[3],
+				       GET_MODE_BITSIZE (<ALLI:MODE>mode));
     DONE;
   }
 )
@@ -5337,6 +5386,27 @@
      [ rk       , r  , <lconst> ; logic_imm   , *     ] <logical>\t%<w>0, %<w>1, %2
      [ w        , 0  , <lconst> ; *           , sve   ] <logical>\t%Z0.<s>, %Z0.<s>, #%2
      [ w        , w  , w        ; neon_logic  , simd  ] <logical>\t%0.<Vbtype>, %1.<Vbtype>, %2.<Vbtype>
+  }
+)
+
+;; Expand any-or-plus of bitwise-disjoint operands as ADD when operand 2
+;; is an ADD immediate that is not a logical immediate, otherwise as IOR.
+(define_expand "aop<mode>3"
+  [(set (match_operand:GPI 0 "register_operand")
+	(ior:GPI (match_operand:GPI 1 "register_operand")
+		 (match_operand:GPI 2 "nonmemory_operand")))]
+  ""
+  {
+    if (aarch64_plus_immediate (operands[2], <MODE>mode)
+	&& !aarch64_logical_immediate (operands[2], <MODE>mode))
+      emit_insn (gen_add<mode>3 (operands[0], operands[1], operands[2]));
+    else
+      {
+	if (!aarch64_logical_operand (operands[2], <MODE>mode))
+	  operands[2] = force_reg (<MODE>mode, operands[2]);
+	emit_insn (gen_ior<mode>3 (operands[0], operands[1], operands[2]));
+      }
+    DONE;
   }
 )
 
@@ -6155,7 +6225,8 @@
 	  (match_operator 4 "subreg_lowpart_operator"
 	   [(and:GPI (match_operand:GPI 2 "register_operand" "r")
 		     (match_operand 3 "const_int_operand" "n"))])))]
-  "(~INTVAL (operands[3]) & (GET_MODE_BITSIZE (<MODE>mode) - 1)) == 0"
+  "!<is_rotl>
+   && (~INTVAL (operands[3]) & (GET_MODE_BITSIZE (<MODE>mode) - 1)) == 0"
   "<shift>\t%<w>0, %<w>1, %<w>2"
   [(set_attr "type" "shift_reg")]
 )
@@ -6167,7 +6238,8 @@
 	  (match_operator 4 "subreg_lowpart_operator"
 	  [(neg:SI (and:SI (match_operand:SI 2 "register_operand" "r")
 			   (match_operand 3 "const_int_operand" "n")))])))]
-  "((~INTVAL (operands[3]) & (GET_MODE_BITSIZE (<MODE>mode) - 1)) == 0)"
+  "!<is_rotl>
+   && ((~INTVAL (operands[3]) & (GET_MODE_BITSIZE (<MODE>mode) - 1)) == 0)"
   "#"
   "&& true"
   [(const_int 0)]
@@ -6219,7 +6291,8 @@
 	  (match_operator 4 "subreg_lowpart_operator"
 	   [(and:SI (match_operand:SI 2 "register_operand" "r")
 		    (match_operand 3 "const_int_operand" "n"))])))]
-  "((~INTVAL (operands[3]) & (GET_MODE_BITSIZE (DImode) - 1)) == 0)"
+  "!<is_rotl>
+   && ((~INTVAL (operands[3]) & (GET_MODE_BITSIZE (DImode) - 1)) == 0)"
 {
   rtx xop[3];
   xop[0] = operands[0];
@@ -6786,12 +6859,13 @@
 
 (define_insn "*aarch64_bfi<GPI:mode>5_shift"
   [(set (match_operand:GPI 0 "register_operand" "=r")
-        (ior:GPI (and:GPI (match_operand:GPI 1 "register_operand" "0")
-                          (match_operand:GPI 2 "const_int_operand" "n"))
-                 (and:GPI (ashift:GPI
-                           (match_operand:GPI 3 "register_operand" "r")
-                           (match_operand:GPI 4 "aarch64_simd_shift_imm_<mode>" "n"))
-                          (match_operand:GPI 5 "const_int_operand" "n"))))]
+	(any_or_plus:GPI
+	  (and:GPI (match_operand:GPI 1 "register_operand" "0")
+		   (match_operand:GPI 2 "const_int_operand" "n"))
+	  (and:GPI (ashift:GPI
+		    (match_operand:GPI 3 "register_operand" "r")
+		    (match_operand:GPI 4 "aarch64_simd_shift_imm_<mode>" "n"))
+		   (match_operand:GPI 5 "const_int_operand" "n"))))]
   "aarch64_masks_and_shift_for_bfi_p (<MODE>mode, UINTVAL (operands[2]),
 				      UINTVAL (operands[4]),
 				      UINTVAL(operands[5]))"
@@ -6801,12 +6875,13 @@
 
 (define_insn "*aarch64_bfi<GPI:mode>5_shift_alt"
   [(set (match_operand:GPI 0 "register_operand" "=r")
-        (ior:GPI (and:GPI (ashift:GPI
-                           (match_operand:GPI 1 "register_operand" "r")
-                           (match_operand:GPI 2 "aarch64_simd_shift_imm_<mode>" "n"))
-                          (match_operand:GPI 3 "const_int_operand" "n"))
-		 (and:GPI (match_operand:GPI 4 "register_operand" "0")
-                          (match_operand:GPI 5 "const_int_operand" "n"))))]
+	(any_or_plus:GPI
+	  (and:GPI (ashift:GPI
+		    (match_operand:GPI 1 "register_operand" "r")
+		    (match_operand:GPI 2 "aarch64_simd_shift_imm_<mode>" "n"))
+		   (match_operand:GPI 3 "const_int_operand" "n"))
+	  (and:GPI (match_operand:GPI 4 "register_operand" "0")
+		   (match_operand:GPI 5 "const_int_operand" "n"))))]
   "aarch64_masks_and_shift_for_bfi_p (<MODE>mode, UINTVAL (operands[5]),
 				      UINTVAL (operands[2]),
 				      UINTVAL(operands[3]))"
@@ -6819,11 +6894,12 @@
 
 (define_insn "*aarch64_bfi<GPI:mode>4_noand"
   [(set (match_operand:GPI 0 "register_operand" "=r")
-        (ior:GPI (and:GPI (match_operand:GPI 1 "register_operand" "0")
-                          (match_operand:GPI 2 "const_int_operand" "n"))
-                 (ashift:GPI
-                          (match_operand:GPI 3 "register_operand" "r")
-                          (match_operand:GPI 4 "aarch64_simd_shift_imm_<mode>" "n"))))]
+	(any_or_plus:GPI
+	  (and:GPI (match_operand:GPI 1 "register_operand" "0")
+		   (match_operand:GPI 2 "const_int_operand" "n"))
+	  (ashift:GPI
+	    (match_operand:GPI 3 "register_operand" "r")
+	    (match_operand:GPI 4 "aarch64_simd_shift_imm_<mode>" "n"))))]
   "aarch64_masks_and_shift_for_bfi_p (<MODE>mode, UINTVAL (operands[2]),
 				      UINTVAL (operands[4]),
 				      HOST_WIDE_INT_M1U << UINTVAL (operands[4]) )"
@@ -6836,11 +6912,12 @@
 
 (define_insn "*aarch64_bfi<GPI:mode>4_noand_alt"
   [(set (match_operand:GPI 0 "register_operand" "=r")
-        (ior:GPI (ashift:GPI
-                          (match_operand:GPI 1 "register_operand" "r")
-                          (match_operand:GPI 2 "aarch64_simd_shift_imm_<mode>" "n"))
-		 (and:GPI (match_operand:GPI 3 "register_operand" "0")
-                          (match_operand:GPI 4 "const_int_operand" "n"))))]
+	(any_or_plus:GPI
+	  (ashift:GPI
+	    (match_operand:GPI 1 "register_operand" "r")
+	    (match_operand:GPI 2 "aarch64_simd_shift_imm_<mode>" "n"))
+	  (and:GPI (match_operand:GPI 3 "register_operand" "0")
+		   (match_operand:GPI 4 "const_int_operand" "n"))))]
   "aarch64_masks_and_shift_for_bfi_p (<MODE>mode, UINTVAL (operands[4]),
 				      UINTVAL (operands[2]),
 				      HOST_WIDE_INT_M1U << UINTVAL (operands[2]) )"
@@ -6857,10 +6934,11 @@
 
 (define_insn "*aarch64_bfi<GPI:mode>4_noshift"
   [(set (match_operand:GPI 0 "register_operand" "=r")
-        (ior:GPI (and:GPI (match_operand:GPI 1 "register_operand" "0")
-                          (match_operand:GPI 2 "const_int_operand" "n"))
-                 (and:GPI (match_operand:GPI 3 "register_operand" "r")
-                          (match_operand:GPI 4 "const_int_operand" "n"))))]
+	(any_or_plus:GPI
+	  (and:GPI (match_operand:GPI 1 "register_operand" "0")
+		   (match_operand:GPI 2 "const_int_operand" "n"))
+	  (and:GPI (match_operand:GPI 3 "register_operand" "r")
+		   (match_operand:GPI 4 "const_int_operand" "n"))))]
   "aarch64_masks_and_shift_for_bfi_p (<MODE>mode, UINTVAL (operands[2]), 0,
 				      UINTVAL (operands[4]))"
   "bfi\t%<GPI:w>0, %<GPI:w>3, 0, %P4"
@@ -6869,10 +6947,11 @@
 
 (define_insn "*aarch64_bfi<GPI:mode>4_noshift_alt"
   [(set (match_operand:GPI 0 "register_operand" "=r")
-        (ior:GPI (and:GPI (match_operand:GPI 3 "register_operand" "r")
-                          (match_operand:GPI 4 "const_int_operand" "n"))
-                 (and:GPI (match_operand:GPI 1 "register_operand" "0")
-                          (match_operand:GPI 2 "const_int_operand" "n"))))]
+	(any_or_plus:GPI
+	  (and:GPI (match_operand:GPI 3 "register_operand" "r")
+		   (match_operand:GPI 4 "const_int_operand" "n"))
+	  (and:GPI (match_operand:GPI 1 "register_operand" "0")
+		   (match_operand:GPI 2 "const_int_operand" "n"))))]
   "aarch64_masks_and_shift_for_bfi_p (<MODE>mode, UINTVAL (operands[2]), 0,
 				      UINTVAL (operands[4]))"
   "bfi\t%<GPI:w>0, %<GPI:w>3, 0, %P4"
@@ -6881,7 +6960,7 @@
 
 (define_insn "*aarch64_bfxil<mode>_extr"
   [(set (match_operand:GPI 0 "register_operand" "=r")
-        (any_or_plus:GPI
+	(any_or_plus:GPI
 	  (and:GPI (match_operand:GPI 1 "register_operand" "0")
 		   (match_operand:GPI 2 "const_int_operand" "n"))
 	  (zero_extract:GPI
@@ -8538,7 +8617,7 @@
   rtx bcomp;
   rtx loc_ref;
   rtx cc_reg;
-  rtx insn;
+  rtx_insn *insn;
   rtx cmp;
 
   /* Currently SMS relies on the do-loop pattern to recognize loops
@@ -9056,14 +9135,18 @@
 )
 
 (define_insn "aarch64_gcsss1"
-  [(unspec_volatile [(match_operand:DI 0 "register_operand" "r")] UNSPECV_GCSSS1)]
+  [(unspec_volatile [(match_operand:DI 0 "register_operand" "r")]
+		    UNSPECV_GCSSS1)
+   (clobber (mem:BLK (scratch)))]
   ""
   "sys\\t#3, c7, c7, #2, %0 // gcsss1"
 )
 
 (define_insn "aarch64_gcsss2"
   [(set (match_operand:DI 0 "register_operand" "=r")
-  	(unspec_volatile:DI [(match_operand:DI 1 "register_operand" "0")] UNSPECV_GCSSS2))]
+	(unspec_volatile:DI [(match_operand:DI 1 "register_operand" "0")]
+			    UNSPECV_GCSSS2))
+   (clobber (mem:BLK (scratch)))]
   ""
   "sysl\\t%0, #3, c7, c7, #3 // gcsss2"
 )

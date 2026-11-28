@@ -1105,11 +1105,16 @@ gori_compute::refine_using_relation (tree op1, vrange &op1_range,
 				 op1_def_p ? op1_range : op2_range,
 				 other_op, relation_trio::lhs_op1 (k)))
 	return false;
+      // Note: K arrives as an op1/op2 relation, and because of
+      // the definition chain requirement here, it is also an LHS relation on the
+      // defining statement, which is how it is passed to the range operators below.
       if (op1_def_p)
 	{
 	  change |= op2_range.intersect (new_result);
-	  // Recalculate op2.
-	  if (op_handler.fold_range (new_result, type, op2_range, other_op))
+	  // Recalculate the LHS passing the lhs-op1 relation so that
+	  // operator_plus::fold_range can tighten the no-overflow range.
+	  if (op_handler.fold_range (new_result, type, op2_range, other_op,
+				     relation_trio::lhs_op1 (k)))
 	    {
 	      change |= op1_range.intersect (new_result);
 	    }
@@ -1117,8 +1122,9 @@ gori_compute::refine_using_relation (tree op1, vrange &op1_range,
       else
 	{
 	  change |= op1_range.intersect (new_result);
-	  // Recalculate op1.
-	  if (op_handler.fold_range (new_result, type, op1_range, other_op))
+	  // Recalculate the LHS passing the lhs-op1 relation.
+	  if (op_handler.fold_range (new_result, type, op1_range, other_op,
+				     relation_trio::lhs_op1 (k)))
 	    {
 	      change |= op2_range.intersect (new_result);
 	    }
@@ -1137,11 +1143,15 @@ gori_compute::refine_using_relation (tree op1, vrange &op1_range,
 				 op1_def_p ? op1_range : op2_range,
 				 other_op, relation_trio::lhs_op2 (k)))
 	return false;
+      // Note: K arrives as an op1/op2 relation, and because of
+      // the definition chain requirement here, it is also an LHS relation on the
+      // defining statement, which is how it is passed to the range operators below.
       if (op1_def_p)
 	{
 	  change |= op2_range.intersect (new_result);
-	  // Recalculate op1.
-	  if (op_handler.fold_range (new_result, type, other_op, op2_range))
+	  // Recalculate the LHS passing the lhs-op2 relation.
+	  if (op_handler.fold_range (new_result, type, other_op, op2_range,
+				     relation_trio::lhs_op2 (k)))
 	    {
 	      change |= op1_range.intersect (new_result);
 	    }
@@ -1149,8 +1159,9 @@ gori_compute::refine_using_relation (tree op1, vrange &op1_range,
       else
 	{
 	  change |= op1_range.intersect (new_result);
-	  // Recalculate op2.
-	  if (op_handler.fold_range (new_result, type, other_op, op1_range))
+	  // Recalculate the LHS passing the lhs-op2 relation.
+	  if (op_handler.fold_range (new_result, type, other_op, op1_range,
+				     relation_trio::lhs_op2 (k)))
 	    {
 	      change |= op2_range.intersect (new_result);
 	    }
@@ -1425,6 +1436,7 @@ gori_compute::has_edge_range_p (tree name, edge e)
 bool
 gori_compute::edge_range_p (vrange &r, edge e, tree name, range_query &q)
 {
+  static bool recomputing = false;
   unsigned idx;
 
   if ((e->flags & m_not_executable_flag))
@@ -1471,8 +1483,9 @@ gori_compute::edge_range_p (vrange &r, edge e, tree name, range_query &q)
       return res;
     }
   // If NAME isn't exported, check if it can be recomputed.
-  else if (may_recompute_p (name, e))
+  else if (!recomputing && may_recompute_p (name, e))
     {
+      recomputing = true;
       gimple *def_stmt = SSA_NAME_DEF_STMT (name);
 
       if ((idx = tracer.header ("recomputation")))
@@ -1485,6 +1498,7 @@ gori_compute::edge_range_p (vrange &r, edge e, tree name, range_query &q)
       fold_range (r, def_stmt, e, &q);
       if (idx)
 	tracer.trailer (idx, "recomputation", true, name, r);
+      recomputing = false;
       return true;
     }
   return false;

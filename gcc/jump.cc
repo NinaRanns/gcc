@@ -63,7 +63,7 @@ static void mark_all_labels (rtx_insn *);
 static void mark_jump_label_1 (rtx, rtx_insn *, bool, bool);
 static void mark_jump_label_asm (rtx, rtx_insn *);
 static void redirect_exp_1 (rtx *, rtx, rtx, rtx_insn *);
-static bool invert_exp_1 (rtx, rtx_insn *);
+static bool invert_exp_1 (rtx, rtx_jump_insn *);
 
 /* Worker for rebuild_jump_labels and rebuild_jump_labels_chain.  */
 static void
@@ -1252,12 +1252,14 @@ delete_related_insns (rtx uncast_insn)
 	   either directly if NEXT is JUMP_LABEL (INSN),
 	   or indirectly through more levels of jumps.  */
 	delete_related_insns (lab);
-      else if (tablejump_p (insn, NULL, &lab_next))
+      else if (tablejump_p (insn, NULL, &lab_next)
+	       && !JUMP_TABLE_SHARED_P (PATTERN (lab_next)))
 	{
 	  /* If we're deleting the tablejump, delete the dispatch table.
 	     We may not be able to kill the label immediately preceding
 	     just yet, as it might be referenced in code leading up to
-	     the tablejump.  */
+	     the tablejump.  A table that other jumps dispatch through as
+	     well outlives this one.  */
 	  delete_related_insns (lab_next);
 	}
     }
@@ -1451,7 +1453,7 @@ redirect_exp_1 (rtx *loc, rtx olabel, rtx nlabel, rtx_insn *insn)
    not see how to do that.  */
 
 bool
-redirect_jump_1 (rtx_insn *jump, rtx nlabel)
+redirect_jump_1 (rtx_jump_insn *jump, rtx nlabel)
 {
   int ochanges = num_validated_changes ();
   rtx *loc, asmop;
@@ -1550,7 +1552,7 @@ redirect_jump_2 (rtx_jump_insn *jump, rtx olabel, rtx nlabel, int delete_unused,
      label and are now changing it into a direct conditional return.
      The jump is no longer crossing in that case.  */
   if (ANY_RETURN_P (nlabel))
-    CROSSING_JUMP_P (jump) = 0;
+    set_crossing_jump (jump, false);
 
   if (!ANY_RETURN_P (olabel)
       && --LABEL_NUSES (olabel) == 0 && delete_unused > 0
@@ -1564,7 +1566,7 @@ redirect_jump_2 (rtx_jump_insn *jump, rtx olabel, rtx nlabel, int delete_unused,
 /* Invert the jump condition X contained in jump insn INSN.  Accrue the
    modifications into the change group.  Return true for success.  */
 static bool
-invert_exp_1 (rtx x, rtx_insn *insn)
+invert_exp_1 (rtx x, rtx_jump_insn *insn)
 {
   RTX_CODE code = GET_CODE (x);
 

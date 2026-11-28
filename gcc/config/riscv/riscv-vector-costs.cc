@@ -1216,25 +1216,6 @@ costs::better_main_loop_than_p (const vector_costs *uncast_other) const
 	  return other_prefer_unrolled;
 	}
     }
-  else if (riscv_vla_mode_p (other_loop_vinfo->vector_mode))
-    {
-      /* We don't want modes that would span more scalar iterations than
-	 we actually have.
-	 ??? We might want to revisit this in the light of VLMAX-dependent
-	 vs VL-dependent latency.  */
-      if (LOOP_VINFO_NITERS_KNOWN_P (other_loop_vinfo))
-	{
-	  if (maybe_gt (LOOP_VINFO_INT_NITERS (this_loop_vinfo),
-			LOOP_VINFO_VECT_FACTOR (this_loop_vinfo)))
-	    {
-	      if (dump_enabled_p ())
-		dump_printf_loc (MSG_NOTE, vect_location,
-				 "Keep current LMUL loop because"
-				 " known NITERS exceed the new VF\n");
-	      return false;
-	    }
-	}
-    }
 
   /* Fall back to generic costing if either iteration count is unknown.  For
      known iteration counts, include loop overhead when comparing different
@@ -1287,8 +1268,12 @@ segment_loadstore_group_size (enum vect_cost_for_stmt kind,
    the factor represents the relative cost increase (2x, 4x, 8x).
    For LMUL <= 1, returns 1 (no scaling).  */
 static unsigned
-get_lmul_cost_scaling (machine_mode mode)
+get_lmul_cost_scaling (vect_cost_for_stmt kind, machine_mode mode)
 {
+  /* Already scaled by element count.  */
+  if (kind == vector_gather_load || kind == vector_scatter_store)
+    return 1;
+
   enum vlmul_type vlmul = get_vlmul (mode);
 
   /* Cost scaling based on LMUL and data processed.
@@ -1523,12 +1508,23 @@ costs::adjust_stmt_cost (enum vect_cost_for_stmt kind, loop_vec_info loop,
 
   /* Apply LMUL cost scaling uniformly to all vector operations.
      Larger LMUL values have higher latency and register pressure,
-     which affects performance regardless of loop structure.  */
+     which affects performance regardless of loop structure.
+     Permutes use dedicated per-LMUL cost tables instead of linear
+     scaling.  */
   if (VECTOR_TYPE_P (vectype))
     {
-      unsigned lmul_factor = get_lmul_cost_scaling (TYPE_MODE (vectype));
-      if (lmul_factor > 1)
-	stmt_cost *= lmul_factor;
+      machine_mode mode = TYPE_MODE (vectype);
+      if (kind == vec_perm)
+	{
+	  enum vlmul_type vlmul
+	    = is_frac_vlmul_p (mode) ? LMUL_1 : get_vlmul (mode);
+	  if (riscv_vla_mode_p (mode))
+	    stmt_cost = costs->vla->permute_cost[vlmul];
+	  else
+	    stmt_cost = costs->vls->permute_cost[vlmul];
+	}
+      else
+	stmt_cost *= get_lmul_cost_scaling (kind, mode);
     }
 
   return stmt_cost;
@@ -1553,7 +1549,11 @@ costs::record_type_sizes (vect_cost_for_stmt kind, stmt_vec_info stmt_info,
       || TREE_CODE (type) == BOOLEAN_TYPE
       || !TYPE_SIZE (type)
       || !tree_fits_uhwi_p (TYPE_SIZE (type)))
-    return;
+    {
+      if (!m_largest_type)
+	m_largest_type = char_type_node;
+      return;
+    }
 
   unsigned HOST_WIDE_INT size = tree_to_uhwi (TYPE_SIZE (type));
   if (!m_largest_type || size > tree_to_uhwi (TYPE_SIZE (m_largest_type)))
@@ -1607,6 +1607,16 @@ costs::add_stmt_cost (int count, vect_cost_for_stmt kind,
       m_analyzed_vinfo = true;
     }
 
+  /* For store-lanes, the middle-end passes COUNT = NCOPIES * GROUP_SIZE
+     (one per vector in the group).  Normalize COUNT to segment store
+     instructions to avoid scaling the permute overhead.  */
+  if (kind == vector_store)
+    {
+      int group_size = segment_loadstore_group_size (kind, stmt_info, node);
+      if (group_size > 1)
+	count = CEIL (count, group_size);
+    }
+
   if (stmt_info)
     {
       /* If we're applying the VLA vs. VLS unrolling heuristic,
@@ -1626,6 +1636,33 @@ costs::add_stmt_cost (int count, vect_cost_for_stmt kind,
 				 vectype, where, stmt_cost);
 
   return record_stmt_cost (stmt_info, where, count * stmt_cost);
+}
+
+unsigned int
+costs::add_slp_cost (slp_tree node,
+		     const array_slice<stmt_info_for_cost> &cost_vec)
+{
+  if (SLP_TREE_MEMORY_ACCESS_TYPE (node) != VMAT_GATHER_SCATTER_IFN)
+    return vector_costs::add_slp_cost (node, cost_vec);
+
+  auto *ls = static_cast<vect_load_store_data *> (node->data);
+  tree vectype = ls->ls_type ? ls->ls_type : SLP_TREE_VECTYPE (node);
+
+  unsigned int sum = 0;
+  for (auto item : cost_vec)
+    {
+      /* Recover the actual vectype and map to gather/scatter costs.  */
+      if (item.kind == scalar_load || item.kind == scalar_store)
+	{
+	  item.vectype = vectype;
+	  item.kind = (item.kind == scalar_load
+		       ? vector_gather_load : vector_scatter_store);
+	}
+      sum += ::add_stmt_cost (this, item.count, item.kind, item.stmt_info,
+			      item.node, item.vectype, item.misalign,
+			      item.where);
+    }
+  return sum;
 }
 
 unsigned

@@ -799,16 +799,16 @@
   [(set_attr "type" "neon_dot<VS:q>")]
 )
 
-(define_insn "sdot_prod<VDQSF:vsi2qi><vczle><vczbe>"
+(define_insn "sdot_prod<VDQSF:mode><vsi2qi><vczle><vczbe>"
   [(set (match_operand:VDQSF 0 "register_operand" "=w")
 	(plus:VDQSF
 	  (unspec:VDQSF
-	   [(match_operand:<VSI2QI> 2 "register_operand" "w")
-	    (match_operand:<VSI2QI> 3 "register_operand" "w")]
+	   [(match_operand:<VSI2QI> 1 "register_operand" "w")
+	    (match_operand:<VSI2QI> 2 "register_operand" "w")]
 	    UNSPEC_FDOT)
-	  (match_operand:VDQSF 1 "register_operand" "0")))]
+	  (match_operand:VDQSF 3 "register_operand" "0")))]
   "TARGET_F16F32DOT"
-  "fdot\t%0.<Vtype>, %2.<Vbfdottype>, %3.<Vbfdottype>"
+  "fdot\t%0.<Vtype>, %1.<Vbfdottype>, %2.<Vbfdottype>"
   [(set_attr "type" "neon_dot<q>")]
 )
 
@@ -823,7 +823,9 @@
 	  (match_operand:VDQSF 1 "register_operand" "0")))]
   "TARGET_F16F32DOT"
 {
-  operands[4] = aarch64_endian_lane_rtx (<VF:MODE>mode, INTVAL (operands[4]));
+  int nunits = GET_MODE_NUNITS (<VF:MODE>mode).to_constant ();
+  int lane = INTVAL (operands[4]);
+  operands[4] = gen_int_mode (ENDIAN_LANE_N (nunits / 2, lane), SImode);
   return "fdot\t%0.<VDQSF:Vtype>, %2.<VDQSF:Vbfdottype>, %3.2h[%4]";
 }
   [(set_attr "type" "neon_dot<VDQSF:q>")]
@@ -971,19 +973,6 @@
         (abs:VDQ_I (match_operand:VDQ_I 1 "register_operand" "w")))]
   "TARGET_SIMD"
   "abs\t%0.<Vtype>, %1.<Vtype>"
-  [(set_attr "type" "neon_abs<q>")]
-)
-
-;; The intrinsic version of integer ABS must not be allowed to
-;; combine with any operation with an integrated ABS step, such
-;; as SABD.
-(define_insn "aarch64_abs<mode><vczle><vczbe>"
-  [(set (match_operand:VSDQ_I_DI 0 "register_operand" "=w")
-	  (unspec:VSDQ_I_DI
-	    [(match_operand:VSDQ_I_DI 1 "register_operand" "w")]
-	   UNSPEC_ABS))]
-  "TARGET_SIMD"
-  "abs\t%<v>0<Vmtype>, %<v>1<Vmtype>"
   [(set_attr "type" "neon_abs<q>")]
 )
 
@@ -1318,9 +1307,8 @@
 (define_insn_and_split "*aarch64_abs_plus<mode>"
   [(set (match_operand:VDQ_BHSI 0 "register_operand" "=&w")
 	(plus:VDQ_BHSI
-	  (unspec:VDQ_BHSI
-	    [(match_operand:VDQ_BHSI 1 "register_operand" "w")]
-	    UNSPEC_ABS)
+	  (abs:VDQ_BHSI
+	    (match_operand:VDQ_BHSI 1 "register_operand" "w"))
 	  (match_operand:VDQ_BHSI 2 "register_operand" "w")))]
   "TARGET_SIMD && can_create_pseudo_p ()"
   "#"
@@ -1595,7 +1583,7 @@
   }
 )
 
-(define_insn "aarch64_<sra_op>sra_n<mode>_insn"
+(define_insn "*aarch64_<sra_op>sra_n<mode>"
  [(set (match_operand:VDQ_I 0 "register_operand" "=w")
 	(plus:VDQ_I
 	   (SHIFTRT:VDQ_I
@@ -1659,21 +1647,7 @@
   [(set_attr "type" "neon_shift_acc<q>")]
 )
 
-(define_expand "aarch64_<sra_op>sra_n<mode>"
- [(set (match_operand:VDQ_I 0 "register_operand")
-	(plus:VDQ_I
-	   (SHIFTRT:VDQ_I
-		(match_operand:VDQ_I 2 "register_operand")
-		(match_operand:SI 3 "aarch64_simd_shift_imm_offset_<ve_mode>"))
-	   (match_operand:VDQ_I 1 "register_operand")))]
-  "TARGET_SIMD"
-  {
-    operands[3]
-      = aarch64_simd_gen_const_vector_dup (<MODE>mode, UINTVAL (operands[3]));
-  }
-)
-
-(define_expand "aarch64_<sra_op>rsra_n<mode>"
+(define_expand "@aarch64_<sra_op>rsra_n<mode>"
   [(match_operand:VSDQ_I_DI 0 "register_operand")
    (match_operand:VSDQ_I_DI 1 "register_operand")
    (SHIFTRT:VSDQ_I_DI
@@ -1867,23 +1841,6 @@
   DONE;
 })
 
-;; DI vector shift
-(define_expand "aarch64_ashr_simddi"
-  [(match_operand:DI 0 "register_operand")
-   (match_operand:DI 1 "register_operand")
-   (match_operand:SI 2 "aarch64_shift_imm64_di")]
-  "TARGET_SIMD"
-  {
-    /* An arithmetic shift right by 64 fills the result with copies of the sign
-       bit, just like asr by 63 - however the standard pattern does not handle
-       a shift by 64.  */
-    if (INTVAL (operands[2]) == 64)
-      operands[2] = GEN_INT (63);
-    emit_insn (gen_ashrdi3 (operands[0], operands[1], operands[2]));
-    DONE;
-  }
-)
-
 (define_expand "vlshr<mode>3"
  [(match_operand:VDQ_I 0 "register_operand")
   (match_operand:VDQ_I 1 "register_operand")
@@ -1896,20 +1853,6 @@
 						      neg));
   DONE;
 })
-
-(define_expand "aarch64_lshr_simddi"
-  [(match_operand:DI 0 "register_operand")
-   (match_operand:DI 1 "register_operand")
-   (match_operand:SI 2 "aarch64_shift_imm64_di")]
-  "TARGET_SIMD"
-  {
-    if (INTVAL (operands[2]) == 64)
-      emit_move_insn (operands[0], const0_rtx);
-    else
-      emit_insn (gen_lshrdi3 (operands[0], operands[1], operands[2]));
-    DONE;
-  }
-)
 
 ;; For 64-bit modes we use ushl/r, as this does not require a SIMD zero.
 (define_insn "vec_shr_<mode><vczle><vczbe>"
@@ -2211,22 +2154,6 @@
   [(set_attr "type" "neon_move_narrow_q")]
 )
 
-(define_expand "aarch64_xtn2<mode>"
-  [(match_operand:<VNARROWQ2> 0 "register_operand")
-   (match_operand:<VNARROWQ> 1 "register_operand")
-   (truncate:<VNARROWQ> (match_operand:VQN 2 "register_operand"))]
-  "TARGET_SIMD"
-  {
-    if (BYTES_BIG_ENDIAN)
-      emit_insn (gen_aarch64_xtn2<mode>_insn_be (operands[0], operands[1],
-						 operands[2]));
-    else
-      emit_insn (gen_aarch64_xtn2<mode>_insn_le (operands[0], operands[1],
-						 operands[2]));
-    DONE;
-  }
-)
-
 (define_insn "*aarch64_narrow_trunc<mode>"
   [(set (match_operand:<VNARROWQ2> 0 "register_operand" "=w")
 	(vec_concat:<VNARROWQ2>
@@ -2408,7 +2335,7 @@
   [(set_attr "type" "neon_mla_<Vetype>_long")]
 )
 
-(define_expand "aarch64_<su>mlal_hi<mode>"
+(define_expand "@aarch64_<su>mlal_hi<mode>"
   [(match_operand:<VWIDE> 0 "register_operand")
    (match_operand:<VWIDE> 1 "register_operand")
    (ANY_EXTEND:<VWIDE>(match_operand:VQW 2 "register_operand"))
@@ -2485,7 +2412,7 @@
   [(set_attr "type" "neon_mla_<Vetype>_long")]
 )
 
-(define_expand "aarch64_<su>mlsl_hi<mode>"
+(define_expand "@aarch64_<su>mlsl_hi<mode>"
   [(match_operand:<VWIDE> 0 "register_operand")
    (match_operand:<VWIDE> 1 "register_operand")
    (ANY_EXTEND:<VWIDE>(match_operand:VQW 2 "register_operand"))
@@ -2530,7 +2457,7 @@
 }
 )
 
-(define_insn "aarch64_<su>mlal<mode>"
+(define_insn "@aarch64_<su>mlal<mode>"
   [(set (match_operand:<VWIDE> 0 "register_operand" "=w")
         (plus:<VWIDE>
           (mult:<VWIDE>
@@ -2559,7 +2486,7 @@
   [(set_attr "type" "neon_mla_<Vetype>_long")]
 )
 
-(define_insn "aarch64_<su>mlsl<mode>"
+(define_insn "@aarch64_<su>mlsl<mode>"
   [(set (match_operand:<VWIDE> 0 "register_operand" "=w")
         (minus:<VWIDE>
           (match_operand:<VWIDE> 1 "register_operand" "0")
@@ -2601,7 +2528,7 @@
   [(set_attr "type" "neon_mul_<Vetype>_long")]
 )
 
-(define_insn "aarch64_intrinsic_vec_<su>mult_lo_<mode>"
+(define_insn "@aarch64_intrinsic_vec_<su>mult_lo_<mode>"
   [(set (match_operand:<VWIDE> 0 "register_operand" "=w")
 	(mult:<VWIDE> (ANY_EXTEND:<VWIDE>
 			 (match_operand:VD_BHSI 1 "register_operand" "w"))
@@ -2974,9 +2901,9 @@
 )
 
 ;; FP vector operations.
-;; AArch64 AdvSIMD supports single-precision (32-bit) and 
+;; AArch64 AdvSIMD supports single-precision (32-bit) and
 ;; double-precision (64-bit) floating-point data types and arithmetic as
-;; defined by the IEEE 754-2008 standard.  This makes them vectorizable 
+;; defined by the IEEE 754-2008 standard.  This makes them vectorizable
 ;; without the need for -ffast-math or -funsafe-math-optimizations.
 ;;
 ;; Floating-point operations can raise an exception.  Vectorizing such
@@ -3071,224 +2998,95 @@
   [(set_attr "type" "neon_fp_abs_<stype><q>")]
 )
 
-(define_expand "aarch64_float_mla<mode>"
-  [(set (match_operand:VDQF_DF 0 "register_operand")
-	(plus:VDQF_DF
-	  (mult:VDQF_DF
-	    (match_operand:VDQF_DF 2 "register_operand")
-	    (match_operand:VDQF_DF 3 "register_operand"))
-	  (match_operand:VDQF_DF 1 "register_operand")))]
-  "TARGET_SIMD"
-  {
-    rtx scratch = gen_reg_rtx (<MODE>mode);
-    emit_insn (gen_mul<mode>3 (scratch, operands[2], operands[3]));
-    emit_insn (gen_add<mode>3 (operands[0], operands[1], scratch));
-    DONE;
-  }
-)
-
-(define_expand "aarch64_float_mls<mode>"
-  [(set (match_operand:VDQF_DF 0 "register_operand")
-	(minus:VDQF_DF
-	  (match_operand:VDQF_DF 1 "register_operand")
-	  (mult:VDQF_DF
-	    (match_operand:VDQF_DF 2 "register_operand")
-	    (match_operand:VDQF_DF 3 "register_operand"))))]
-  "TARGET_SIMD"
-  {
-    rtx scratch = gen_reg_rtx (<MODE>mode);
-    emit_insn (gen_mul<mode>3 (scratch, operands[2], operands[3]));
-    emit_insn (gen_sub<mode>3 (operands[0], operands[1], scratch));
-    DONE;
-  }
-)
-
-(define_expand "aarch64_float_mla_n<mode>"
-  [(set (match_operand:VDQSF 0 "register_operand")
-	(plus:VDQSF
-	  (mult:VDQSF
-	    (vec_duplicate:VDQSF
-	      (match_operand:<VEL> 3 "register_operand"))
-	    (match_operand:VDQSF 2 "register_operand"))
-	  (match_operand:VDQSF 1 "register_operand")))]
-  "TARGET_SIMD"
-  {
-    rtx scratch = gen_reg_rtx (<MODE>mode);
-    emit_insn (gen_mul_n<mode>3 (scratch, operands[2], operands[3]));
-    emit_insn (gen_add<mode>3 (operands[0], operands[1], scratch));
-    DONE;
-  }
-)
-
-(define_expand "aarch64_float_mls_n<mode>"
-  [(set (match_operand:VDQSF 0 "register_operand")
-	(minus:VDQSF
-	  (match_operand:VDQSF 1 "register_operand")
-	  (mult:VDQSF
-	    (vec_duplicate:VDQSF
-	      (match_operand:<VEL> 3 "register_operand"))
-	    (match_operand:VDQSF 2 "register_operand"))))]
-  "TARGET_SIMD"
-  {
-    rtx scratch = gen_reg_rtx (<MODE>mode);
-    emit_insn (gen_mul_n<mode>3 (scratch, operands[2], operands[3]));
-    emit_insn (gen_sub<mode>3 (operands[0], operands[1], scratch));
-    DONE;
-  }
-)
-
-(define_expand "aarch64_float_mla_lane<mode>"
-  [(set (match_operand:VDQSF 0 "register_operand")
-	(plus:VDQSF
-	  (mult:VDQSF
-	    (vec_duplicate:VDQSF
-	      (vec_select:<VEL>
-		(match_operand:V2SF 3 "register_operand")
-		(parallel [(match_operand:SI 4 "immediate_operand")])))
-	    (match_operand:VDQSF 2 "register_operand"))
-	  (match_operand:VDQSF 1 "register_operand")))]
-  "TARGET_SIMD"
-  {
-    rtx scratch = gen_reg_rtx (<MODE>mode);
-    emit_insn (gen_mul_lane<mode>3 (scratch, operands[2],
-				    operands[3], operands[4]));
-    emit_insn (gen_add<mode>3 (operands[0], operands[1], scratch));
-    DONE;
-  }
-)
-
-(define_expand "aarch64_float_mls_lane<mode>"
-  [(set (match_operand:VDQSF 0 "register_operand")
-	(minus:VDQSF
-	  (match_operand:VDQSF 1 "register_operand")
-	  (mult:VDQSF
-	    (vec_duplicate:VDQSF
-	      (vec_select:<VEL>
-		(match_operand:V2SF 3 "register_operand")
-		(parallel [(match_operand:SI 4 "immediate_operand")])))
-	    (match_operand:VDQSF 2 "register_operand"))))]
-  "TARGET_SIMD"
-  {
-    rtx scratch = gen_reg_rtx (<MODE>mode);
-    emit_insn (gen_mul_lane<mode>3 (scratch, operands[2],
-				    operands[3], operands[4]));
-    emit_insn (gen_sub<mode>3 (operands[0], operands[1], scratch));
-    DONE;
-  }
-)
-
-(define_expand "aarch64_float_mla_laneq<mode>"
-  [(set (match_operand:VDQSF 0 "register_operand")
-	(plus:VDQSF
-	  (mult:VDQSF
-	    (vec_duplicate:VDQSF
-	      (vec_select:<VEL>
-		(match_operand:V4SF 3 "register_operand")
-		(parallel [(match_operand:SI 4 "immediate_operand")])))
-	    (match_operand:VDQSF 2 "register_operand"))
-	  (match_operand:VDQSF 1 "register_operand")))]
-  "TARGET_SIMD"
-  {
-    rtx scratch = gen_reg_rtx (<MODE>mode);
-    emit_insn (gen_mul_laneq<mode>3 (scratch, operands[2],
-				     operands[3], operands[4]));
-    emit_insn (gen_add<mode>3 (operands[0], operands[1], scratch));
-    DONE;
-  }
-)
-
-(define_expand "aarch64_float_mls_laneq<mode>"
-  [(set (match_operand:VDQSF 0 "register_operand")
-	(minus:VDQSF
-	  (match_operand:VDQSF 1 "register_operand")
-	  (mult:VDQSF
-	    (vec_duplicate:VDQSF
-	      (vec_select:<VEL>
-		(match_operand:V4SF 3 "register_operand")
-		(parallel [(match_operand:SI 4 "immediate_operand")])))
-	    (match_operand:VDQSF 2 "register_operand"))))]
-  "TARGET_SIMD"
-  {
-    rtx scratch = gen_reg_rtx (<MODE>mode);
-    emit_insn (gen_mul_laneq<mode>3 (scratch, operands[2],
-				     operands[3], operands[4]));
-    emit_insn (gen_sub<mode>3 (operands[0], operands[1], scratch));
-    DONE;
-  }
-)
-
+;; vfma_f16, vfmaq_f16
+;; vfma_f32, vfmaq_f32
+;; vfmaq_f64
 (define_insn "fma<mode>4<vczle><vczbe>"
   [(set (match_operand:VHSDF 0 "register_operand" "=w")
-       (fma:VHSDF (match_operand:VHSDF 1 "register_operand" "w")
-		  (match_operand:VHSDF 2 "register_operand" "w")
-		  (match_operand:VHSDF 3 "register_operand" "0")))]
+	(fma:VHSDF (match_operand:VHSDF 1 "register_operand" "w")
+		   (match_operand:VHSDF 2 "register_operand" "w")
+		   (match_operand:VHSDF 3 "register_operand" "0")))]
   "TARGET_SIMD"
  "fmla\\t%0.<Vtype>, %1.<Vtype>, %2.<Vtype>"
   [(set_attr "type" "neon_fp_mla_<stype><q>")]
 )
 
+;; vfma_lane_f16, vfmaq_laneq_f16
+;; vfma_lane_f32, vfmaq_laneq_f32
+;; vfmaq_laneq_f64
 (define_insn "*aarch64_fma4_elt<mode><vczle><vczbe>"
-  [(set (match_operand:VDQF 0 "register_operand" "=w")
-    (fma:VDQF
-      (vec_duplicate:VDQF
-	(vec_select:<VEL>
-	  (match_operand:VDQF 1 "register_operand" "<h_con>")
-	  (parallel [(match_operand:SI 2 "immediate_operand")])))
-      (match_operand:VDQF 3 "register_operand" "w")
-      (match_operand:VDQF 4 "register_operand" "0")))]
+  [(set (match_operand:VHSDF 0 "register_operand" "=w")
+	(fma:VHSDF
+	  (vec_duplicate:VHSDF
+	    (vec_select:<VEL>
+	      (match_operand:VHSDF 1 "register_operand" "<h_con>")
+	      (parallel [(match_operand:SI 2 "immediate_operand")])))
+	  (match_operand:VHSDF 3 "register_operand" "w")
+	  (match_operand:VHSDF 4 "register_operand" "0")))]
   "TARGET_SIMD"
   {
     operands[2] = aarch64_endian_lane_rtx (<MODE>mode, INTVAL (operands[2]));
     return "fmla\\t%0.<Vtype>, %3.<Vtype>, %1.<Vetype>[%2]";
   }
-  [(set_attr "type" "neon_fp_mla_<Vetype>_scalar<q>")]
+  [(set_attr "type" "neon_fp_mla_<stype>_scalar<q>")]
 )
 
+;; vfma_laneq_f16, vfmaq_lane_f16
+;; vfma_laneq_f32, vfmaq_lane_f32
 (define_insn "*aarch64_fma4_elt_<vswap_width_name><mode><vczle><vczbe>"
-  [(set (match_operand:VDQSF 0 "register_operand" "=w")
-    (fma:VDQSF
-      (vec_duplicate:VDQSF
-	(vec_select:<VEL>
-	  (match_operand:<VSWAP_WIDTH> 1 "register_operand" "<h_con>")
-	  (parallel [(match_operand:SI 2 "immediate_operand")])))
-      (match_operand:VDQSF 3 "register_operand" "w")
-      (match_operand:VDQSF 4 "register_operand" "0")))]
+  [(set (match_operand:VDQHSF 0 "register_operand" "=w")
+	(fma:VDQHSF
+	  (vec_duplicate:VDQHSF
+	    (vec_select:<VEL>
+	      (match_operand:<VSWAP_WIDTH> 1 "register_operand" "<h_con>")
+	      (parallel [(match_operand:SI 2 "immediate_operand")])))
+	  (match_operand:VDQHSF 3 "register_operand" "w")
+	  (match_operand:VDQHSF 4 "register_operand" "0")))]
   "TARGET_SIMD"
   {
     operands[2] = aarch64_endian_lane_rtx (<VSWAP_WIDTH>mode, INTVAL (operands[2]));
     return "fmla\\t%0.<Vtype>, %3.<Vtype>, %1.<Vetype>[%2]";
   }
-  [(set_attr "type" "neon_fp_mla_<Vetype>_scalar<q>")]
+  [(set_attr "type" "neon_fp_mla_<stype>_scalar<q>")]
 )
 
+;; vfma_n_f16, vfmaq_n_f16
+;; vfma_n_f32, vfmaq_n_f64
+;; vfmaq_n_f64 vfmaq_lane_f64
 (define_insn "*aarch64_fma4_elt_from_dup<mode><vczle><vczbe>"
   [(set (match_operand:VMUL 0 "register_operand" "=w")
-    (fma:VMUL
-      (vec_duplicate:VMUL
-	  (match_operand:<VEL> 1 "register_operand" "<h_con>"))
-      (match_operand:VMUL 2 "register_operand" "w")
-      (match_operand:VMUL 3 "register_operand" "0")))]
+	(fma:VMUL
+	  (vec_duplicate:VMUL
+	    (match_operand:<VEL> 1 "register_operand" "<h_con>"))
+	  (match_operand:VMUL 2 "register_operand" "w")
+	  (match_operand:VMUL 3 "register_operand" "0")))]
   "TARGET_SIMD"
   "fmla\t%0.<Vtype>, %2.<Vtype>, %1.<Vetype>[0]"
   [(set_attr "type" "neon<fp>_mla_<stype>_scalar<q>")]
 )
 
-(define_insn "*aarch64_fma4_elt_to_64v2df"
-  [(set (match_operand:DF 0 "register_operand" "=w")
-    (fma:DF
-	(vec_select:DF
-	  (match_operand:V2DF 1 "register_operand" "w")
-	  (parallel [(match_operand:SI 2 "immediate_operand")]))
-      (match_operand:DF 3 "register_operand" "w")
-      (match_operand:DF 4 "register_operand" "0")))]
+;; vfmah_lane_f16, vfmah_laneq_f16
+;; vfmas_lane_f32, vfmas_laneq_f32
+;; vfma_laneq_f64, vfmad_laneq_f64
+(define_insn "*aarch64_fma<mode>4_elt_to_scalar"
+  [(set (match_operand:<VEL> 0 "register_operand" "=w")
+	(fma:<VEL>
+	  (vec_select:<VEL>
+	    (match_operand:VHSDF 1 "register_operand" "<h_con>")
+	    (parallel [(match_operand:SI 2 "immediate_operand")]))
+	  (match_operand:<VEL> 3 "register_operand" "w")
+	  (match_operand:<VEL> 4 "register_operand" "0")))]
   "TARGET_SIMD"
   {
-    operands[2] = aarch64_endian_lane_rtx (V2DFmode, INTVAL (operands[2]));
-    return "fmla\\t%0.2d, %3.2d, %1.d[%2]";
+    operands[2] = aarch64_endian_lane_rtx (<MODE>mode, INTVAL (operands[2]));
+    return "fmla\\t%<Vetype>0, %<Vetype>3, %1.<Vetype>[%2]";
   }
-  [(set_attr "type" "neon_fp_mla_d_scalar_q")]
+  [(set_attr "type" "neon_fp_mla_<stype>_q")]
 )
 
+;; vfms_f16, vfmsq_f16
+;; vfms_f32, vfmsq_f32
+;; vfmsq_f64
 (define_insn "fnma<mode>4<vczle><vczbe>"
   [(set (match_operand:VHSDF 0 "register_operand" "=w")
 	(fma:VHSDF
@@ -3300,70 +3098,143 @@
   [(set_attr "type" "neon_fp_mla_<stype><q>")]
 )
 
+;; vfms_lane_f16, vfmsq_laneq_f16,
+;; vfms_lane_f32, vfmsq_laneq_f32
+;; vfmsq_laneq_f64
 (define_insn "*aarch64_fnma4_elt<mode><vczle><vczbe>"
-  [(set (match_operand:VDQF 0 "register_operand" "=w")
-    (fma:VDQF
-      (neg:VDQF
-        (match_operand:VDQF 3 "register_operand" "w"))
-      (vec_duplicate:VDQF
-	(vec_select:<VEL>
-	  (match_operand:VDQF 1 "register_operand" "<h_con>")
-	  (parallel [(match_operand:SI 2 "immediate_operand")])))
-      (match_operand:VDQF 4 "register_operand" "0")))]
+  [(set (match_operand:VHSDF 0 "register_operand" "=w")
+	(fma:VHSDF
+	  (neg:VHSDF
+	    (vec_duplicate:VHSDF
+	      (vec_select:<VEL>
+		(match_operand:VHSDF 1 "register_operand" "<h_con>")
+		(parallel [(match_operand:SI 2 "immediate_operand")]))))
+	  (match_operand:VHSDF 3 "register_operand" "w")
+	  (match_operand:VHSDF 4 "register_operand" "0")))]
   "TARGET_SIMD"
   {
     operands[2] = aarch64_endian_lane_rtx (<MODE>mode, INTVAL (operands[2]));
     return "fmls\\t%0.<Vtype>, %3.<Vtype>, %1.<Vetype>[%2]";
   }
-  [(set_attr "type" "neon_fp_mla_<Vetype>_scalar<q>")]
+  [(set_attr "type" "neon_fp_mla_<stype>_scalar<q>")]
+)
+(define_insn "*aarch64_fnma4_elt<mode><vczle><vczbe>_alt"
+  [(set (match_operand:VHSDF 0 "register_operand" "=w")
+	(fma:VHSDF
+	  (neg:VHSDF
+	    (match_operand:VHSDF 3 "register_operand" "w"))
+	  (vec_duplicate:VHSDF
+	    (vec_select:<VEL>
+	      (match_operand:VHSDF 1 "register_operand" "<h_con>")
+	      (parallel [(match_operand:SI 2 "immediate_operand")])))
+	  (match_operand:VHSDF 4 "register_operand" "0")))]
+  "TARGET_SIMD"
+  {
+    operands[2] = aarch64_endian_lane_rtx (<MODE>mode, INTVAL (operands[2]));
+    return "fmls\\t%0.<Vtype>, %3.<Vtype>, %1.<Vetype>[%2]";
+  }
+  [(set_attr "type" "neon_fp_mla_<stype>_scalar<q>")]
 )
 
+;; vfms_laneq_f16, vfmsq_lane_f16
+;; vfms_laneq_f32, vfmsq_lane_f32
 (define_insn "*aarch64_fnma4_elt_<vswap_width_name><mode><vczle><vczbe>"
-  [(set (match_operand:VDQSF 0 "register_operand" "=w")
-    (fma:VDQSF
-      (neg:VDQSF
-        (match_operand:VDQSF 3 "register_operand" "w"))
-      (vec_duplicate:VDQSF
-	(vec_select:<VEL>
-	  (match_operand:<VSWAP_WIDTH> 1 "register_operand" "<h_con>")
-	  (parallel [(match_operand:SI 2 "immediate_operand")])))
-      (match_operand:VDQSF 4 "register_operand" "0")))]
+  [(set (match_operand:VDQHSF 0 "register_operand" "=w")
+	(fma:VDQHSF
+	  (neg:VDQHSF
+	    (vec_duplicate:VDQHSF
+	      (vec_select:<VEL>
+		(match_operand:<VSWAP_WIDTH> 1 "register_operand" "<h_con>")
+		(parallel [(match_operand:SI 2 "immediate_operand")]))))
+	  (match_operand:VDQHSF 3 "register_operand" "w")
+	  (match_operand:VDQHSF 4 "register_operand" "0")))]
   "TARGET_SIMD"
   {
     operands[2] = aarch64_endian_lane_rtx (<VSWAP_WIDTH>mode, INTVAL (operands[2]));
     return "fmls\\t%0.<Vtype>, %3.<Vtype>, %1.<Vetype>[%2]";
   }
-  [(set_attr "type" "neon_fp_mla_<Vetype>_scalar<q>")]
+  [(set_attr "type" "neon_fp_mla_<stype>_scalar<q>")]
+)
+(define_insn "*aarch64_fnma4_elt_<vswap_width_name><mode><vczle><vczbe>_alt"
+  [(set (match_operand:VDQHSF 0 "register_operand" "=w")
+	(fma:VDQHSF
+	  (neg:VDQHSF
+	    (match_operand:VDQHSF 3 "register_operand" "w"))
+	  (vec_duplicate:VDQHSF
+	    (vec_select:<VEL>
+	      (match_operand:<VSWAP_WIDTH> 1 "register_operand" "<h_con>")
+	      (parallel [(match_operand:SI 2 "immediate_operand")])))
+	  (match_operand:VDQHSF 4 "register_operand" "0")))]
+  "TARGET_SIMD"
+  {
+    operands[2] = aarch64_endian_lane_rtx (<VSWAP_WIDTH>mode, INTVAL (operands[2]));
+    return "fmls\\t%0.<Vtype>, %3.<Vtype>, %1.<Vetype>[%2]";
+  }
+  [(set_attr "type" "neon_fp_mla_<stype>_scalar<q>")]
 )
 
+;; vfms_n_f16, vfmsq_n_f16
+;; vfms_n_f32, vfmsq_n_f32
+;; vfmsq_n_f64, vfmq_lane_f64
 (define_insn "*aarch64_fnma4_elt_from_dup<mode><vczle><vczbe>"
   [(set (match_operand:VMUL 0 "register_operand" "=w")
-    (fma:VMUL
-      (neg:VMUL
-        (match_operand:VMUL 2 "register_operand" "w"))
-      (vec_duplicate:VMUL
-	(match_operand:<VEL> 1 "register_operand" "<h_con>"))
-      (match_operand:VMUL 3 "register_operand" "0")))]
+	(fma:VMUL
+	  (neg:VMUL
+	    (vec_duplicate:VMUL
+	      (match_operand:<VEL> 1 "register_operand" "<h_con>")))
+	  (match_operand:VMUL 2 "register_operand" "w")
+	  (match_operand:VMUL 3 "register_operand" "0")))]
+  "TARGET_SIMD"
+  "fmls\t%0.<Vtype>, %2.<Vtype>, %1.<Vetype>[0]"
+  [(set_attr "type" "neon<fp>_mla_<stype>_scalar<q>")]
+)
+(define_insn "*aarch64_fnma4_elt_from_dup<mode><vczle><vczbe>_alt"
+  [(set (match_operand:VMUL 0 "register_operand" "=w")
+	(fma:VMUL
+	  (neg:VMUL
+	    (match_operand:VMUL 2 "register_operand" "w"))
+	  (vec_duplicate:VMUL
+	    (match_operand:<VEL> 1 "register_operand" "<h_con>"))
+	  (match_operand:VMUL 3 "register_operand" "0")))]
   "TARGET_SIMD"
   "fmls\t%0.<Vtype>, %2.<Vtype>, %1.<Vetype>[0]"
   [(set_attr "type" "neon<fp>_mla_<stype>_scalar<q>")]
 )
 
-(define_insn "*aarch64_fnma4_elt_to_64v2df"
-  [(set (match_operand:DF 0 "register_operand" "=w")
-    (fma:DF
-      (vec_select:DF
-	(match_operand:V2DF 1 "register_operand" "w")
-	(parallel [(match_operand:SI 2 "immediate_operand")]))
-      (neg:DF
-        (match_operand:DF 3 "register_operand" "w"))
-      (match_operand:DF 4 "register_operand" "0")))]
+;; vfmsh_lane_f16, vfmsh_laneq_f16
+;; vfmss_lane_f32, vfmss_laneq_f32
+;; vfms_laneq_f64, vfmsd_laneq_f64
+(define_insn "*aarch64_fnma<mode>4_elt_to_scalar"
+  [(set (match_operand:<VEL> 0 "register_operand" "=w")
+	(fma:<VEL>
+	  (neg:<VEL>
+	    (vec_select:<VEL>
+	      (match_operand:VHSDF 1 "register_operand" "<h_con>")
+	      (parallel [(match_operand:SI 2 "immediate_operand")])))
+	  (match_operand:<VEL> 3 "register_operand" "w")
+	  (match_operand:<VEL> 4 "register_operand" "0")))]
   "TARGET_SIMD"
   {
-    operands[2] = aarch64_endian_lane_rtx (V2DFmode, INTVAL (operands[2]));
-    return "fmls\\t%0.2d, %3.2d, %1.d[%2]";
+    operands[2] = aarch64_endian_lane_rtx (<MODE>mode, INTVAL (operands[2]));
+    return "fmls\\t%<Vetype>0, %<Vetype>3, %1.<Vetype>[%2]";
   }
-  [(set_attr "type" "neon_fp_mla_d_scalar_q")]
+  [(set_attr "type" "neon_fp_mla_<stype>_q")]
+)
+(define_insn "*aarch64_fnma<mode>4_elt_to_scalar_alt"
+  [(set (match_operand:<VEL> 0 "register_operand" "=w")
+	(fma:<VEL>
+	  (neg:<VEL>
+	    (match_operand:<VEL> 3 "register_operand" "w"))
+	  (vec_select:<VEL>
+	    (match_operand:VHSDF 1 "register_operand" "<h_con>")
+	    (parallel [(match_operand:SI 2 "immediate_operand")]))
+	  (match_operand:<VEL> 4 "register_operand" "0")))]
+  "TARGET_SIMD"
+  {
+    operands[2] = aarch64_endian_lane_rtx (<MODE>mode, INTVAL (operands[2]));
+    return "fmls\\t%<Vetype>0, %<Vetype>3, %1.<Vetype>[%2]";
+  }
+  [(set_attr "type" "neon_fp_mla_<stype>_q")]
 )
 
 ;; Vector versions of the floating-point frint patterns.
@@ -4243,7 +4114,7 @@
 
 ;; Template for outputting a scalar, so we can create __builtins which can be
 ;; gimple_fold'd to the IFN_REDUC_(MAX|MIN) function.  (This is FP smax/smin).
-(define_expand "reduc_<optab>_scal_<mode>"
+(define_expand "@reduc_<optab>_scal_<mode>"
   [(match_operand:<VEL> 0 "register_operand")
    (unspec:<VEL> [(match_operand:VHSDF 1 "register_operand")]
 		 FMAXMINV)]
@@ -4597,6 +4468,16 @@
 	= exact_div (GET_MODE_BITSIZE (<MODE>mode), 8).to_constant ();
       machine_mode pred_mode = aarch64_sve_pred_mode (full_mode);
       rtx ptrue = aarch64_ptrue_reg (VNx16BImode, lanes);
+      /* The predicate created above limits the VL but does not encapsulate
+	 the element width from the original mode.  However the interface to
+	 aarch64_ptrue_reg doesn't allow this so we have to create 1 predicate
+	 for the length and one for the shape, and AND them together.  Constant
+	 folding takes care of the rest.  This is easier than manually encoding
+	 the bits.  */
+      rtx mask
+	= force_reg (VNx16BImode,
+		     aarch64_ptrue_all (GET_MODE_UNIT_SIZE (<MODE>mode)));
+      emit_insn (gen_and3 (VNx16BImode, ptrue, ptrue, mask));
       rtx hint = gen_int_mode (SVE_MAYBE_NOT_PTRUE, SImode);
 
       rtx tmp = gen_reg_rtx (pred_mode);
@@ -4728,8 +4609,8 @@
 (define_expand "vec_cmp<mode><v_int_equiv>"
   [(set (match_operand:<V_INT_EQUIV> 0 "register_operand")
 	(match_operator 1 "comparison_operator"
-	    [(match_operand:VDQF 2 "register_operand")
-	     (match_operand:VDQF 3 "nonmemory_operand")]))]
+	    [(match_operand:VHSDF 2 "register_operand")
+	     (match_operand:VHSDF 3 "nonmemory_operand")]))]
   "TARGET_SIMD"
 {
   int use_zero_form = 0;
@@ -6259,6 +6140,12 @@
   "TARGET_SIMD"
 )
 
+(define_expand "<sat_trunc_op>trunc<mode><Vnarrowq>2"
+  [(set (match_operand:<VNARROWQ> 0 "register_operand")
+	(SAT_TRUNC:<VNARROWQ> (match_operand:SD_HSDI 1 "register_operand")))]
+  "TARGET_SIMD"
+)
+
 ;; sqmovn and uqmovn
 
 (define_insn "aarch64_<su>qmovn<mode><vczle><vczbe>"
@@ -6301,33 +6188,27 @@
    [(set_attr "type" "neon_sat_shift_imm_narrow_q")]
 )
 
-(define_expand "aarch64_<su>qxtn2<mode>"
-  [(match_operand:<VNARROWQ2> 0 "register_operand")
-   (match_operand:<VNARROWQ> 1 "register_operand")
-   (SAT_TRUNC:<VNARROWQ>
-     (match_operand:VQN 2 "register_operand"))]
-  "TARGET_SIMD"
-  {
-    if (BYTES_BIG_ENDIAN)
-      emit_insn (gen_aarch64_<su>qxtn2<mode>_be (operands[0], operands[1],
-						 operands[2]));
-    else
-      emit_insn (gen_aarch64_<su>qxtn2<mode>_le (operands[0], operands[1],
-						 operands[2]));
-    DONE;
-  }
-)
-
 ;; sqmovun
 
 (define_insn "aarch64_sqmovun<mode>"
   [(set (match_operand:<VNARROWQ> 0 "register_operand" "=w")
 	(us_truncate:<VNARROWQ>
-	  (smax:SD_HSDI
-	    (match_operand:SD_HSDI 1 "register_operand" "w")
+	  (smax:GPI
+	    (match_operand:GPI 1 "register_operand" "w")
 	    (const_int 0))))]
    "TARGET_SIMD"
    "sqxtun\\t%<vn2>0<Vmntype>, %<v>1<Vmtype>"
+   [(set_attr "type" "neon_sat_shift_imm_narrow_q")]
+)
+(define_insn "aarch64_sqmovunhi"
+  [(set (match_operand:QI 0 "register_operand" "=w")
+	(us_truncate:QI
+	  (subreg:HI
+	    (smax:SI
+	      (sign_extend:SI (match_operand:HI 1 "register_operand" "w"))
+	      (const_int 0)) 0)))]
+   "TARGET_SIMD"
+   "sqxtun\t%b0, %h1"
    [(set_attr "type" "neon_sat_shift_imm_narrow_q")]
 )
 
@@ -6339,17 +6220,6 @@
   "TARGET_SIMD"
   "sqxtun\\t%<vn2>0<Vmntype>, %<v>1<Vmtype>"
   [(set_attr "type" "neon_sat_shift_imm_narrow_q")]
-)
-
-(define_expand "aarch64_sqmovun<mode>"
-  [(set (match_operand:<VNARROWQ> 0 "register_operand" "=w")
-	(us_truncate:<VNARROWQ>
-	  (smax:VQN (match_operand:VQN 1 "register_operand" "w")
-		    (match_dup 2))))]
-  "TARGET_SIMD"
-  {
-    operands[2] = CONST0_RTX (<MODE>mode);
-  }
 )
 
 (define_insn "aarch64_sqxtun2<mode>_le"
@@ -6376,23 +6246,6 @@
   "TARGET_SIMD && BYTES_BIG_ENDIAN"
   "sqxtun2\\t%0.<V2ntype>, %2.<Vtype>"
    [(set_attr "type" "neon_sat_shift_imm_narrow_q")]
-)
-
-(define_expand "aarch64_sqxtun2<mode>"
-  [(match_operand:<VNARROWQ2> 0 "register_operand")
-   (match_operand:<VNARROWQ> 1 "register_operand")
-   (match_operand:VQN 2 "register_operand")]
-  "TARGET_SIMD"
-  {
-    rtx zeros = CONST0_RTX (<MODE>mode);
-    if (BYTES_BIG_ENDIAN)
-      emit_insn (gen_aarch64_sqxtun2<mode>_be (operands[0], operands[1],
-					       operands[2], zeros));
-    else
-      emit_insn (gen_aarch64_sqxtun2<mode>_le (operands[0], operands[1],
-					       operands[2], zeros));
-    DONE;
-  }
 )
 
 ;; <su>q<absneg>
@@ -7360,7 +7213,7 @@
 
 ;; vshl
 
-(define_insn "aarch64_<sur>shl<mode><vczle><vczbe>"
+(define_insn "@aarch64_<sur>shl<mode><vczle><vczbe>"
   [(set (match_operand:VSDQ_I_DI 0 "register_operand" "=w")
         (unspec:VSDQ_I_DI
 	  [(match_operand:VSDQ_I_DI 1 "register_operand" "w")
@@ -7374,7 +7227,7 @@
 
 ;; vqshl
 
-(define_insn "aarch64_<sur>q<r>shl<mode><vczle><vczbe>"
+(define_insn "@aarch64_<sur>q<r>shl<mode><vczle><vczbe>"
   [(set (match_operand:VSDQ_I 0 "register_operand" "=w")
         (unspec:VSDQ_I
 	  [(match_operand:VSDQ_I 1 "register_operand" "w")
@@ -7401,7 +7254,7 @@
   [(set_attr "type" "neon_shift_imm_long")]
 )
 
-(define_expand "aarch64_<sur>shll_n<mode>"
+(define_expand "@aarch64_<sur>shll_n<mode>"
   [(set (match_operand:<VWIDE> 0 "register_operand")
 	(unspec:<VWIDE> [(match_operand:VD_BHSI 1 "register_operand")
 			 (match_operand:SI 2
@@ -7433,7 +7286,7 @@
   [(set_attr "type" "neon_shift_imm_long")]
 )
 
-(define_expand "aarch64_<sur>shll2_n<mode>"
+(define_expand "@aarch64_<sur>shll2_n<mode>"
   [(set (match_operand:<VWIDE> 0 "register_operand")
 	(unspec:<VWIDE> [(match_operand:VQW 1 "register_operand")
 			 (match_operand:SI 2
@@ -7466,7 +7319,7 @@
   [(set_attr "type" "neon_sat_shift_imm<q>")]
 )
 
-(define_expand "aarch64_<sra_op>rshr_n<mode>"
+(define_expand "@aarch64_<sra_op>rshr_n<mode>"
   [(match_operand:VSDQ_I_DI 0 "register_operand")
    (SHIFTRT:VSDQ_I_DI
      (match_operand:VSDQ_I_DI 1 "register_operand")
@@ -7492,23 +7345,9 @@
   }
 )
 
-;; v(r)sra_n
-
-(define_insn "aarch64_<sur>sra_ndi"
-  [(set (match_operand:DI 0 "register_operand" "=w")
-       (unspec:DI [(match_operand:DI 1 "register_operand" "0")
-                      (match_operand:DI 2 "register_operand" "w")
-                       (match_operand:SI 3
-                        "aarch64_simd_shift_imm_offset_di" "i")]
-                      VSRA))]
-  "TARGET_SIMD"
-  "<sur>sra\\t%d0, %d2, %3"
-  [(set_attr "type" "neon_shift_acc")]
-)
-
 ;; vs<lr>i_n
 
-(define_insn "aarch64_<sur>s<lr>i_n<mode>"
+(define_insn "@aarch64_<sur>s<lr>i_n<mode>"
   [(set (match_operand:VSDQ_I_DI 0 "register_operand" "=w")
 	(unspec:VSDQ_I_DI [(match_operand:VSDQ_I_DI 1 "register_operand" "0")
 		       (match_operand:VSDQ_I_DI 2 "register_operand" "w")
@@ -7522,7 +7361,7 @@
 
 ;; vqshl(u)
 
-(define_insn "aarch64_<sur>qshl<u>_n<mode>"
+(define_insn "@aarch64_<sur>qshl<u>_n<mode>"
   [(set (match_operand:VSDQ_I 0 "register_operand" "=w")
 	(unspec:VSDQ_I [(match_operand:VSDQ_I 1 "register_operand" "w")
 		       (match_operand:SI 2
@@ -7536,7 +7375,7 @@
 
 ;; vq(r)shr(u)n_n
 
-(define_insn "aarch64_<shrn_op>shrn_n<mode>"
+(define_insn "@aarch64_<shrn_op>shrn_n<mode>"
   [(set (match_operand:<VNARROWQ> 0 "register_operand" "=w")
 	(SAT_TRUNC:<VNARROWQ>
 	  (<TRUNC_SHIFT>:SD_HSDI
@@ -7558,7 +7397,7 @@
   [(set_attr "type" "neon_shift_imm_narrow_q")]
 )
 
-(define_expand "aarch64_<shrn_op>shrn_n<mode>"
+(define_expand "@aarch64_<shrn_op>shrn_n<mode>"
   [(set (match_operand:<VNARROWQ> 0 "register_operand")
 	(ALL_TRUNC:<VNARROWQ>
 	  (<TRUNC_SHIFT>:VQN
@@ -7601,7 +7440,7 @@
   [(set_attr "type" "neon_shift_imm_narrow_q")]
 )
 
-(define_expand "aarch64_<shrn_op>rshrn_n<mode>"
+(define_expand "@aarch64_<shrn_op>rshrn_n<mode>"
   [(set (match_operand:<VNARROWQ> 0 "register_operand")
 	(SAT_TRUNC:<VNARROWQ>
 	  (<TRUNC_SHIFT>:<V2XWIDE>
@@ -7621,7 +7460,7 @@
   }
 )
 
-(define_expand "aarch64_<shrn_op>rshrn_n<mode>"
+(define_expand "@aarch64_<shrn_op>rshrn_n<mode>"
   [(set (match_operand:<VNARROWQ> 0 "register_operand")
 	(ALL_TRUNC:<VNARROWQ>
 	  (<TRUNC_SHIFT>:<V2XWIDE>
@@ -7691,7 +7530,7 @@
   [(set_attr "type" "neon_shift_imm_narrow_q")]
 )
 
-(define_expand "aarch64_sqshrun_n<mode>"
+(define_expand "@aarch64_sqshrun_n<mode>"
   [(match_operand:<VNARROWQ> 0 "register_operand")
    (match_operand:SD_HSDI 1 "register_operand")
    (match_operand:SI 2 "aarch64_simd_shift_imm_offset_<vn_mode>")]
@@ -7705,7 +7544,7 @@
   }
 )
 
-(define_expand "aarch64_sqshrun_n<mode>"
+(define_expand "@aarch64_sqshrun_n<mode>"
   [(set (match_operand:<VNARROWQ> 0 "register_operand")
 	(us_truncate:<VNARROWQ>
 	  (smax:VQN
@@ -7756,7 +7595,7 @@
   [(set_attr "type" "neon_shift_imm_narrow_q")]
 )
 
-(define_expand "aarch64_sqrshrun_n<mode>"
+(define_expand "@aarch64_sqrshrun_n<mode>"
   [(match_operand:<VNARROWQ> 0 "register_operand")
    (match_operand:SD_HSDI 1 "register_operand")
    (match_operand:SI 2 "aarch64_simd_shift_imm_offset_<vn_mode>")]
@@ -7772,7 +7611,7 @@
   }
 )
 
-(define_expand "aarch64_sqrshrun_n<mode>"
+(define_expand "@aarch64_sqrshrun_n<mode>"
   [(set (match_operand:<VNARROWQ> 0 "register_operand")
 	(us_truncate:<VNARROWQ>
 	  (smax:<V2XWIDE>
@@ -7822,7 +7661,7 @@
   [(set_attr "type" "neon_shift_imm_narrow_q")]
 )
 
-(define_expand "aarch64_<shrn_op><sra_op>shrn2_n<mode>"
+(define_expand "@aarch64_<shrn_op><sra_op>shrn2_n<mode>"
   [(match_operand:<VNARROWQ2> 0 "register_operand")
    (match_operand:<VNARROWQ> 1 "register_operand")
    (ALL_TRUNC:<VNARROWQ>
@@ -7909,7 +7748,7 @@
   [(set_attr "type" "neon_shift_imm_narrow_q")]
 )
 
-(define_expand "aarch64_<shrn_op>rshrn2_n<mode>"
+(define_expand "@aarch64_<shrn_op>rshrn2_n<mode>"
   [(match_operand:<VNARROWQ2> 0 "register_operand")
    (match_operand:<VNARROWQ> 1 "register_operand")
    (ALL_TRUNC:<VNARROWQ> (match_operand:VQN 2 "register_operand"))
@@ -7978,7 +7817,7 @@
   [(set_attr "type" "neon_shift_imm_narrow_q")]
 )
 
-(define_expand "aarch64_sqshrun2_n<mode>"
+(define_expand "@aarch64_sqshrun2_n<mode>"
   [(match_operand:<VNARROWQ2> 0 "register_operand")
    (match_operand:<VNARROWQ> 1 "register_operand")
    (match_operand:VQN 2 "register_operand")
@@ -8038,7 +7877,7 @@
   [(set_attr "type" "neon_shift_imm_narrow_q")]
 )
 
-(define_expand "aarch64_sqrshrun2_n<mode>"
+(define_expand "@aarch64_sqrshrun2_n<mode>"
   [(match_operand:<VNARROWQ2> 0 "register_operand")
    (match_operand:<VNARROWQ> 1 "register_operand")
    (match_operand:VQN 2 "register_operand")
@@ -8343,6 +8182,18 @@
   [(set_attr "type" "neon_fp_compare_<stype><q>")]
 )
 
+;; fac<op> is also valid if the RHS is a nonnegative constant.
+(define_insn "aarch64_fac<optab><mode><vczle><vczbe>_const"
+  [(set (match_operand:<V_INT_EQUIV> 0 "register_operand" "=w")
+	(neg:<V_INT_EQUIV>
+	  (FAC_COMPARISONS:<V_INT_EQUIV>
+	    (abs:VHSDF_HSDF (match_operand:VHSDF_HSDF 1 "register_operand" "w"))
+	    (match_operand:VHSDF_HSDF 2 "aarch64_nonnegative_constant_operand" "w"))))]
+  "TARGET_SIMD"
+  "fac<n_optab>\t%<v>0<Vmtype>, %<v><cmp_1><Vmtype>, %<v><cmp_2><Vmtype>"
+  [(set_attr "type" "neon_fp_compare_<stype><q>")]
+)
+
 ;; addp and faddp
 
 ;; ADDP and FADDP with two registers semantically concatenate them and
@@ -8522,308 +8373,6 @@
   [(set_attr "type" "neon_fp_sqrt_<stype><q>")]
 )
 
-;; Patterns for vector struct loads and stores.
-
-(define_insn "aarch64_simd_ld2<vstruct_elt>"
-  [(set (match_operand:VSTRUCT_2Q 0 "register_operand" "=w")
-	(unspec:VSTRUCT_2Q [
-	  (match_operand:VSTRUCT_2Q 1 "aarch64_simd_struct_operand" "Utv")]
-	  UNSPEC_LD2))]
-  "TARGET_SIMD"
-  "ld2\\t{%S0.<Vtype> - %T0.<Vtype>}, %1"
-  [(set_attr "type" "neon_load2_2reg<q>")]
-)
-
-(define_insn "@aarch64_simd_ld2r<vstruct_elt>"
-  [(set (match_operand:VSTRUCT_2QD 0 "register_operand" "=w")
-	(unspec:VSTRUCT_2QD [
-	  (match_operand:BLK 1 "aarch64_simd_struct_operand" "Utv")]
-          UNSPEC_LD2_DUP))]
-  "TARGET_SIMD"
-  "ld2r\\t{%S0.<Vtype> - %T0.<Vtype>}, %1"
-  [(set_attr "type" "neon_load2_all_lanes<q>")]
-)
-
-(define_insn "@aarch64_vec_load_lanes<mode>_lane<vstruct_elt>"
-  [(set (match_operand:VSTRUCT_2QD 0 "register_operand" "=w")
-	(unspec:VSTRUCT_2QD [
-		(match_operand:BLK 1 "aarch64_simd_struct_operand" "Utv")
-		(match_operand:VSTRUCT_2QD 2 "register_operand" "0")
-		(match_operand:SI 3 "immediate_operand" "i")]
-		UNSPEC_LD2_LANE))]
-  "TARGET_SIMD"
-  {
-    operands[3] = aarch64_endian_lane_rtx (<VSTRUCT_ELT>mode,
-					   INTVAL (operands[3]));
-    return "ld2\\t{%S0.<Vetype> - %T0.<Vetype>}[%3], %1";
-  }
-  [(set_attr "type" "neon_load2_one_lane")]
-)
-
-(define_expand "vec_load_lanes<mode><vstruct_elt>"
-  [(set (match_operand:VSTRUCT_2Q 0 "register_operand")
-	(unspec:VSTRUCT_2Q [
-		(match_operand:VSTRUCT_2Q 1 "aarch64_simd_struct_operand")]
-		UNSPEC_LD2))]
-  "TARGET_SIMD"
-{
-  if (BYTES_BIG_ENDIAN)
-    {
-      rtx tmp = gen_reg_rtx (<MODE>mode);
-      rtx mask = aarch64_reverse_mask (<VSTRUCT_ELT>mode,
-			GET_MODE_NUNITS (<MODE>mode).to_constant () / <nregs>);
-      emit_insn (gen_aarch64_simd_ld2<vstruct_elt> (tmp, operands[1]));
-      emit_insn (gen_aarch64_rev_reglist<mode> (operands[0], tmp, mask));
-    }
-  else
-    emit_insn (gen_aarch64_simd_ld2<vstruct_elt> (operands[0], operands[1]));
-  DONE;
-})
-
-(define_insn "aarch64_simd_st2<vstruct_elt>"
-  [(set (match_operand:VSTRUCT_2Q 0 "aarch64_simd_struct_operand" "=Utv")
-	(unspec:VSTRUCT_2Q [
-		(match_operand:VSTRUCT_2Q 1 "register_operand" "w")]
-                UNSPEC_ST2))]
-  "TARGET_SIMD"
-  "st2\\t{%S1.<Vtype> - %T1.<Vtype>}, %0"
-  [(set_attr "type" "neon_store2_2reg<q>")]
-)
-
-;; RTL uses GCC vector extension indices, so flip only for assembly.
-(define_insn "aarch64_vec_store_lanes<mode>_lane<vstruct_elt>"
-  [(set (match_operand:BLK 0 "aarch64_simd_struct_operand" "=Utv")
-	(unspec:BLK [(match_operand:VSTRUCT_2QD 1 "register_operand" "w")
-		     (match_operand:SI 2 "immediate_operand" "i")]
-		     UNSPEC_ST2_LANE))]
-  "TARGET_SIMD"
-  {
-    operands[2] = aarch64_endian_lane_rtx (<VSTRUCT_ELT>mode,
-					   INTVAL (operands[2]));
-    return "st2\\t{%S1.<Vetype> - %T1.<Vetype>}[%2], %0";
-  }
-  [(set_attr "type" "neon_store2_one_lane<q>")]
-)
-
-(define_expand "vec_store_lanes<mode><vstruct_elt>"
-  [(set (match_operand:VSTRUCT_2Q 0 "aarch64_simd_struct_operand")
-	(unspec:VSTRUCT_2Q [(match_operand:VSTRUCT_2Q 1 "register_operand")]
-                   UNSPEC_ST2))]
-  "TARGET_SIMD"
-{
-  if (BYTES_BIG_ENDIAN)
-    {
-      rtx tmp = gen_reg_rtx (<MODE>mode);
-      rtx mask = aarch64_reverse_mask (<VSTRUCT_ELT>mode,
-			GET_MODE_NUNITS (<MODE>mode).to_constant () / <nregs>);
-      emit_insn (gen_aarch64_rev_reglist<mode> (tmp, operands[1], mask));
-      emit_insn (gen_aarch64_simd_st2<vstruct_elt> (operands[0], tmp));
-    }
-  else
-    emit_insn (gen_aarch64_simd_st2<vstruct_elt> (operands[0], operands[1]));
-  DONE;
-})
-
-(define_insn "aarch64_simd_ld3<vstruct_elt>"
-  [(set (match_operand:VSTRUCT_3Q 0 "register_operand" "=w")
-	(unspec:VSTRUCT_3Q [
-	  (match_operand:VSTRUCT_3Q 1 "aarch64_simd_struct_operand" "Utv")]
-	  UNSPEC_LD3))]
-  "TARGET_SIMD"
-  "ld3\\t{%S0.<Vtype> - %U0.<Vtype>}, %1"
-  [(set_attr "type" "neon_load3_3reg<q>")]
-)
-
-(define_insn "@aarch64_simd_ld3r<vstruct_elt>"
-  [(set (match_operand:VSTRUCT_3QD 0 "register_operand" "=w")
-	(unspec:VSTRUCT_3QD [
-	  (match_operand:BLK 1 "aarch64_simd_struct_operand" "Utv")]
-          UNSPEC_LD3_DUP))]
-  "TARGET_SIMD"
-  "ld3r\\t{%S0.<Vtype> - %U0.<Vtype>}, %1"
-  [(set_attr "type" "neon_load3_all_lanes<q>")]
-)
-
-(define_insn "aarch64_vec_load_lanes<mode>_lane<vstruct_elt>"
-  [(set (match_operand:VSTRUCT_3QD 0 "register_operand" "=w")
-	(unspec:VSTRUCT_3QD [
-		(match_operand:BLK 1 "aarch64_simd_struct_operand" "Utv")
-		(match_operand:VSTRUCT_3QD 2 "register_operand" "0")
-		(match_operand:SI 3 "immediate_operand" "i")]
-		UNSPEC_LD3_LANE))]
-  "TARGET_SIMD"
-{
-    operands[3] = aarch64_endian_lane_rtx (<VSTRUCT_ELT>mode,
-					   INTVAL (operands[3]));
-    return "ld3\\t{%S0.<Vetype> - %U0.<Vetype>}[%3], %1";
-}
-  [(set_attr "type" "neon_load3_one_lane")]
-)
-
-(define_expand "vec_load_lanes<mode><vstruct_elt>"
-  [(set (match_operand:VSTRUCT_3Q 0 "register_operand")
-	(unspec:VSTRUCT_3Q [
-		(match_operand:VSTRUCT_3Q 1 "aarch64_simd_struct_operand")]
-		UNSPEC_LD3))]
-  "TARGET_SIMD"
-{
-  if (BYTES_BIG_ENDIAN)
-    {
-      rtx tmp = gen_reg_rtx (<MODE>mode);
-      rtx mask = aarch64_reverse_mask (<VSTRUCT_ELT>mode,
-			GET_MODE_NUNITS (<MODE>mode).to_constant () / <nregs>);
-      emit_insn (gen_aarch64_simd_ld3<vstruct_elt> (tmp, operands[1]));
-      emit_insn (gen_aarch64_rev_reglist<mode> (operands[0], tmp, mask));
-    }
-  else
-    emit_insn (gen_aarch64_simd_ld3<vstruct_elt> (operands[0], operands[1]));
-  DONE;
-})
-
-(define_insn "aarch64_simd_st3<vstruct_elt>"
-  [(set (match_operand:VSTRUCT_3Q 0 "aarch64_simd_struct_operand" "=Utv")
-	(unspec:VSTRUCT_3Q [(match_operand:VSTRUCT_3Q 1 "register_operand" "w")]
-                   UNSPEC_ST3))]
-  "TARGET_SIMD"
-  "st3\\t{%S1.<Vtype> - %U1.<Vtype>}, %0"
-  [(set_attr "type" "neon_store3_3reg<q>")]
-)
-
-;; RTL uses GCC vector extension indices, so flip only for assembly.
-(define_insn "aarch64_vec_store_lanes<mode>_lane<vstruct_elt>"
-  [(set (match_operand:BLK 0 "aarch64_simd_struct_operand" "=Utv")
-	(unspec:BLK [(match_operand:VSTRUCT_3QD 1 "register_operand" "w")
-		     (match_operand:SI 2 "immediate_operand" "i")]
-		     UNSPEC_ST3_LANE))]
-  "TARGET_SIMD"
-  {
-    operands[2] = aarch64_endian_lane_rtx (<VSTRUCT_ELT>mode,
-					   INTVAL (operands[2]));
-    return "st3\\t{%S1.<Vetype> - %U1.<Vetype>}[%2], %0";
-  }
-  [(set_attr "type" "neon_store3_one_lane<q>")]
-)
-
-(define_expand "vec_store_lanes<mode><vstruct_elt>"
-  [(set (match_operand:VSTRUCT_3Q 0 "aarch64_simd_struct_operand")
-	(unspec:VSTRUCT_3Q [
-		(match_operand:VSTRUCT_3Q 1 "register_operand")]
-                UNSPEC_ST3))]
-  "TARGET_SIMD"
-{
-  if (BYTES_BIG_ENDIAN)
-    {
-      rtx tmp = gen_reg_rtx (<MODE>mode);
-      rtx mask = aarch64_reverse_mask (<VSTRUCT_ELT>mode,
-			GET_MODE_NUNITS (<MODE>mode).to_constant () / <nregs>);
-      emit_insn (gen_aarch64_rev_reglist<mode> (tmp, operands[1], mask));
-      emit_insn (gen_aarch64_simd_st3<vstruct_elt> (operands[0], tmp));
-    }
-  else
-    emit_insn (gen_aarch64_simd_st3<vstruct_elt> (operands[0], operands[1]));
-  DONE;
-})
-
-(define_insn "aarch64_simd_ld4<vstruct_elt>"
-  [(set (match_operand:VSTRUCT_4Q 0 "register_operand" "=w")
-	(unspec:VSTRUCT_4Q [
-	  (match_operand:VSTRUCT_4Q 1 "aarch64_simd_struct_operand" "Utv")]
-	  UNSPEC_LD4))]
-  "TARGET_SIMD"
-  "ld4\\t{%S0.<Vtype> - %V0.<Vtype>}, %1"
-  [(set_attr "type" "neon_load4_4reg<q>")]
-)
-
-(define_insn "@aarch64_simd_ld4r<vstruct_elt>"
-  [(set (match_operand:VSTRUCT_4QD 0 "register_operand" "=w")
-	(unspec:VSTRUCT_4QD [
-	  (match_operand:BLK 1 "aarch64_simd_struct_operand" "Utv")]
-          UNSPEC_LD4_DUP))]
-  "TARGET_SIMD"
-  "ld4r\\t{%S0.<Vtype> - %V0.<Vtype>}, %1"
-  [(set_attr "type" "neon_load4_all_lanes<q>")]
-)
-
-(define_insn "aarch64_vec_load_lanes<mode>_lane<vstruct_elt>"
-  [(set (match_operand:VSTRUCT_4QD 0 "register_operand" "=w")
-	(unspec:VSTRUCT_4QD [
-		(match_operand:BLK 1 "aarch64_simd_struct_operand" "Utv")
-		(match_operand:VSTRUCT_4QD 2 "register_operand" "0")
-		(match_operand:SI 3 "immediate_operand" "i")]
-		UNSPEC_LD4_LANE))]
-  "TARGET_SIMD"
-{
-    operands[3] = aarch64_endian_lane_rtx (<VSTRUCT_ELT>mode,
-					   INTVAL (operands[3]));
-    return "ld4\\t{%S0.<Vetype> - %V0.<Vetype>}[%3], %1";
-}
-  [(set_attr "type" "neon_load4_one_lane")]
-)
-
-(define_expand "vec_load_lanes<mode><vstruct_elt>"
-  [(set (match_operand:VSTRUCT_4Q 0 "register_operand")
-	(unspec:VSTRUCT_4Q [
-		(match_operand:VSTRUCT_4Q 1 "aarch64_simd_struct_operand")]
-		UNSPEC_LD4))]
-  "TARGET_SIMD"
-{
-  if (BYTES_BIG_ENDIAN)
-    {
-      rtx tmp = gen_reg_rtx (<MODE>mode);
-      rtx mask = aarch64_reverse_mask (<VSTRUCT_ELT>mode,
-			GET_MODE_NUNITS (<MODE>mode).to_constant () / <nregs>);
-      emit_insn (gen_aarch64_simd_ld4<vstruct_elt> (tmp, operands[1]));
-      emit_insn (gen_aarch64_rev_reglist<mode> (operands[0], tmp, mask));
-    }
-  else
-    emit_insn (gen_aarch64_simd_ld4<vstruct_elt> (operands[0], operands[1]));
-  DONE;
-})
-
-(define_insn "aarch64_simd_st4<vstruct_elt>"
-  [(set (match_operand:VSTRUCT_4Q 0 "aarch64_simd_struct_operand" "=Utv")
-	(unspec:VSTRUCT_4Q [
-		(match_operand:VSTRUCT_4Q 1 "register_operand" "w")]
-                UNSPEC_ST4))]
-  "TARGET_SIMD"
-  "st4\\t{%S1.<Vtype> - %V1.<Vtype>}, %0"
-  [(set_attr "type" "neon_store4_4reg<q>")]
-)
-
-;; RTL uses GCC vector extension indices, so flip only for assembly.
-(define_insn "aarch64_vec_store_lanes<mode>_lane<vstruct_elt>"
-  [(set (match_operand:BLK 0 "aarch64_simd_struct_operand" "=Utv")
-	(unspec:BLK [(match_operand:VSTRUCT_4QD 1 "register_operand" "w")
-		     (match_operand:SI 2 "immediate_operand" "i")]
-		     UNSPEC_ST4_LANE))]
-  "TARGET_SIMD"
-  {
-    operands[2] = aarch64_endian_lane_rtx (<VSTRUCT_ELT>mode,
-					   INTVAL (operands[2]));
-    return "st4\\t{%S1.<Vetype> - %V1.<Vetype>}[%2], %0";
-  }
-  [(set_attr "type" "neon_store4_one_lane<q>")]
-)
-
-(define_expand "vec_store_lanes<mode><vstruct_elt>"
-  [(set (match_operand:VSTRUCT_4Q 0 "aarch64_simd_struct_operand")
-	(unspec:VSTRUCT_4Q [(match_operand:VSTRUCT_4Q 1 "register_operand")]
-                   UNSPEC_ST4))]
-  "TARGET_SIMD"
-{
-  if (BYTES_BIG_ENDIAN)
-    {
-      rtx tmp = gen_reg_rtx (<MODE>mode);
-      rtx mask = aarch64_reverse_mask (<VSTRUCT_ELT>mode,
-			GET_MODE_NUNITS (<MODE>mode).to_constant () / <nregs>);
-      emit_insn (gen_aarch64_rev_reglist<mode> (tmp, operands[1], mask));
-      emit_insn (gen_aarch64_simd_st4<vstruct_elt> (operands[0], tmp));
-    }
-  else
-    emit_insn (gen_aarch64_simd_st4<vstruct_elt> (operands[0], operands[1]));
-  DONE;
-})
-
 ;; Patterns for rcpc3 vector lane loads and stores.
 
 (define_insn "aarch64_vec_stl1_lanes<mode>_lane<Vel>"
@@ -8840,7 +8389,7 @@
   [(set_attr "type" "neon_store2_one_lane")]
 )
 
-(define_expand "aarch64_vec_stl1_lane<mode>"
+(define_expand "@aarch64_vec_stl1_lane<mode>"
  [(match_operand:DI 0 "register_operand")
   (match_operand:V12DIF 1 "register_operand")
   (match_operand:SI 2 "immediate_operand")]
@@ -8849,8 +8398,6 @@
   rtx mem = gen_rtx_MEM (BLKmode, operands[0]);
   set_mem_size (mem, GET_MODE_SIZE (GET_MODE_INNER (<MODE>mode)));
 
-  aarch64_simd_lane_bounds (operands[2], 0,
-			    GET_MODE_NUNITS (<MODE>mode).to_constant (), NULL);
   emit_insn (gen_aarch64_vec_stl1_lanes<mode>_lane<Vel> (mem,
 					operands[1], operands[2]));
   DONE;
@@ -8872,7 +8419,7 @@
   [(set_attr "type" "neon_load2_one_lane")]
 )
 
-(define_expand "aarch64_vec_ldap1_lane<mode>"
+(define_expand "@aarch64_vec_ldap1_lane<mode>"
   [(match_operand:V12DIF 0 "register_operand")
 	(match_operand:DI 1 "register_operand")
 	(match_operand:V12DIF 2 "register_operand")
@@ -8882,8 +8429,6 @@
   rtx mem = gen_rtx_MEM (BLKmode, operands[1]);
   set_mem_size (mem, GET_MODE_SIZE (GET_MODE_INNER (<MODE>mode)));
 
-  aarch64_simd_lane_bounds (operands[3], 0,
-			    GET_MODE_NUNITS (<MODE>mode).to_constant (), NULL);
   emit_insn (gen_aarch64_vec_ldap1_lanes<mode>_lane<Vel> (operands[0],
 				mem, operands[2], operands[3]));
   DONE;
@@ -8958,104 +8503,40 @@
     operands[1] = force_reg (V8DImode, operands[1]);
 })
 
-(define_expand "@aarch64_ld1x3<vstruct_elt>"
-  [(match_operand:VSTRUCT_3QD 0 "register_operand")
-   (match_operand:DI 1 "register_operand")]
+(define_insn "@aarch64_simd_load_multiple<mode>"
+  [(set (match_operand:VSTRUCT_QD 0 "register_operand" "=w")
+	(unspec:VSTRUCT_QD
+	  [(match_operand:VSTRUCT_QD 1 "aarch64_simd_struct_operand" "Utv")]
+	  UNSPEC_LOAD_MULTIPLE))]
   "TARGET_SIMD"
-{
-  rtx mem = gen_rtx_MEM (<MODE>mode, operands[1]);
-  emit_insn (gen_aarch64_ld1_x3_<vstruct_elt> (operands[0], mem));
-  DONE;
-})
-
-(define_insn "aarch64_ld1_x3_<vstruct_elt>"
-  [(set (match_operand:VSTRUCT_3QD 0 "register_operand" "=w")
-        (unspec:VSTRUCT_3QD
-	  [(match_operand:VSTRUCT_3QD 1 "aarch64_simd_struct_operand" "Utv")]
-	  UNSPEC_LD1))]
-  "TARGET_SIMD"
-  "ld1\\t{%S0.<Vtype> - %U0.<Vtype>}, %1"
-  [(set_attr "type" "neon_load1_3reg<q>")]
+  {
+    switch (<nregs>)
+    {
+      case 2: return "ld1\t{%S0.<Vtype> - %T0.<Vtype>}, %1";
+      case 3: return "ld1\t{%S0.<Vtype> - %U0.<Vtype>}, %1";
+      case 4: return "ld1\t{%S0.<Vtype> - %V0.<Vtype>}, %1";
+      default: gcc_unreachable ();
+    }
+  }
+  [(set_attr "type" "neon_load1_<nregs>reg<q>")]
 )
 
-(define_expand "@aarch64_ld1x4<vstruct_elt>"
-  [(match_operand:VSTRUCT_4QD 0 "register_operand" "=w")
-   (match_operand:DI 1 "register_operand" "r")]
+(define_insn "@aarch64_simd_store_multiple<mode>"
+  [(set (match_operand:VSTRUCT_QD 0 "aarch64_simd_struct_operand" "=Utv")
+	(unspec:VSTRUCT_QD
+		[(match_operand:VSTRUCT_QD 1 "register_operand" "w")]
+		UNSPEC_STORE_MULTIPLE))]
   "TARGET_SIMD"
-{
-  rtx mem = gen_rtx_MEM (<MODE>mode, operands[1]);
-  emit_insn (gen_aarch64_ld1_x4_<vstruct_elt> (operands[0], mem));
-  DONE;
-})
-
-(define_insn "aarch64_ld1_x4_<vstruct_elt>"
-  [(set (match_operand:VSTRUCT_4QD 0 "register_operand" "=w")
-	(unspec:VSTRUCT_4QD
-	  [(match_operand:VSTRUCT_4QD 1 "aarch64_simd_struct_operand" "Utv")]
-	UNSPEC_LD1))]
-  "TARGET_SIMD"
-  "ld1\\t{%S0.<Vtype> - %V0.<Vtype>}, %1"
-  [(set_attr "type" "neon_load1_4reg<q>")]
-)
-
-(define_expand "@aarch64_st1x2<vstruct_elt>"
-  [(match_operand:DI 0 "register_operand")
-   (match_operand:VSTRUCT_2QD 1 "register_operand")]
-  "TARGET_SIMD"
-{
-  rtx mem = gen_rtx_MEM (<MODE>mode, operands[0]);
-  emit_insn (gen_aarch64_st1_x2_<vstruct_elt> (mem, operands[1]));
-  DONE;
-})
-
-(define_insn "aarch64_st1_x2_<vstruct_elt>"
-  [(set (match_operand:VSTRUCT_2QD 0 "aarch64_simd_struct_operand" "=Utv")
-	(unspec:VSTRUCT_2QD
-		[(match_operand:VSTRUCT_2QD 1 "register_operand" "w")]
-		UNSPEC_ST1))]
-  "TARGET_SIMD"
-  "st1\\t{%S1.<Vtype> - %T1.<Vtype>}, %0"
-  [(set_attr "type" "neon_store1_2reg<q>")]
-)
-
-(define_expand "@aarch64_st1x3<vstruct_elt>"
-  [(match_operand:DI 0 "register_operand")
-   (match_operand:VSTRUCT_3QD 1 "register_operand")]
-  "TARGET_SIMD"
-{
-  rtx mem = gen_rtx_MEM (<MODE>mode, operands[0]);
-  emit_insn (gen_aarch64_st1_x3_<vstruct_elt> (mem, operands[1]));
-  DONE;
-})
-
-(define_insn "aarch64_st1_x3_<vstruct_elt>"
-  [(set (match_operand:VSTRUCT_3QD 0 "aarch64_simd_struct_operand" "=Utv")
-	(unspec:VSTRUCT_3QD
-		[(match_operand:VSTRUCT_3QD 1 "register_operand" "w")]
-		UNSPEC_ST1))]
-  "TARGET_SIMD"
-  "st1\\t{%S1.<Vtype> - %U1.<Vtype>}, %0"
-  [(set_attr "type" "neon_store1_3reg<q>")]
-)
-
-(define_expand "@aarch64_st1x4<vstruct_elt>"
-  [(match_operand:DI 0 "register_operand" "")
-   (match_operand:VSTRUCT_4QD 1 "register_operand" "")]
-  "TARGET_SIMD"
-{
-  rtx mem = gen_rtx_MEM (<MODE>mode, operands[0]);
-  emit_insn (gen_aarch64_st1_x4_<vstruct_elt> (mem, operands[1]));
-  DONE;
-})
-
-(define_insn "aarch64_st1_x4_<vstruct_elt>"
-  [(set (match_operand:VSTRUCT_4QD 0 "aarch64_simd_struct_operand" "=Utv")
-	(unspec:VSTRUCT_4QD
-		[(match_operand:VSTRUCT_4QD 1 "register_operand" "w")]
-		UNSPEC_ST1))]
-  "TARGET_SIMD"
-  "st1\\t{%S1.<Vtype> - %V1.<Vtype>}, %0"
-  [(set_attr "type" "neon_store1_4reg<q>")]
+  {
+    switch (<nregs>)
+    {
+      case 2: return "st1\t{%S1.<Vtype> - %T1.<Vtype>}, %0";
+      case 3: return "st1\t{%S1.<Vtype> - %U1.<Vtype>}, %0";
+      case 4: return "st1\t{%S1.<Vtype> - %V1.<Vtype>}, %0";
+      default: gcc_unreachable ();
+    }
+  }
+  [(set_attr "type" "neon_store1_<nregs>reg<q>")]
 )
 
 (define_insn "*aarch64_movv8di"
@@ -9066,25 +8547,6 @@
   "#"
   [(set_attr "type" "multiple,multiple,multiple")
    (set_attr "length" "32,16,16")]
-)
-
-(define_insn "aarch64_be_ld1<mode>"
-  [(set (match_operand:VALLDI_F16 0	"register_operand" "=w")
-	(unspec:VALLDI_F16 [(match_operand:VALLDI_F16 1
-			     "aarch64_simd_struct_operand" "Utv")]
-	UNSPEC_LD1))]
-  "TARGET_SIMD"
-  "ld1\\t{%0<Vmtype>}, %1"
-  [(set_attr "type" "neon_load1_1reg<q>")]
-)
-
-(define_insn "aarch64_be_st1<mode>"
-  [(set (match_operand:VALLDI_F16 0 "aarch64_simd_struct_operand" "=Utv")
-	(unspec:VALLDI_F16 [(match_operand:VALLDI_F16 1 "register_operand" "w")]
-	UNSPEC_ST1))]
-  "TARGET_SIMD"
-  "st1\\t{%1<Vmtype>}, %0"
-  [(set_attr "type" "neon_store1_1reg<q>")]
 )
 
 (define_insn "*aarch64_mov<mode>"
@@ -9333,141 +8795,44 @@
     FAIL;
 })
 
-(define_expand "aarch64_ld<nregs>r<vstruct_elt>"
-  [(match_operand:VSTRUCT_QD 0 "register_operand")
-   (match_operand:DI 1 "register_operand")]
+(define_insn "@aarch64_simd_load_dup<mode>"
+  [(set (match_operand:VSTRUCT_QD 0 "register_operand" "=w")
+	(unspec:VSTRUCT_QD [
+	  (match_operand:BLK 1 "aarch64_simd_struct_operand" "Utv")]
+	UNSPEC_LOAD_DUP))]
   "TARGET_SIMD"
-{
-  rtx mem = gen_rtx_MEM (BLKmode, operands[1]);
-  set_mem_size (mem, GET_MODE_SIZE (GET_MODE_INNER (<MODE>mode)) * <nregs>);
-
-  emit_insn (gen_aarch64_simd_ld<nregs>r<vstruct_elt> (operands[0], mem));
-  DONE;
-})
-
-(define_insn "aarch64_ld2<vstruct_elt>_dreg"
-  [(set (match_operand:VSTRUCT_2DNX 0 "register_operand" "=w")
-	(unspec:VSTRUCT_2DNX [
-	  (match_operand:VSTRUCT_2DNX 1 "aarch64_simd_struct_operand" "Utv")]
-	  UNSPEC_LD2_DREG))]
-  "TARGET_SIMD"
-  "ld2\\t{%S0.<Vtype> - %T0.<Vtype>}, %1"
-  [(set_attr "type" "neon_load2_2reg<q>")]
+  {
+    switch (<nregs>)
+    {
+      case 2: return "ld2r\t{%S0.<Vtype> - %T0.<Vtype>}, %1";
+      case 3: return "ld3r\t{%S0.<Vtype> - %U0.<Vtype>}, %1";
+      case 4: return "ld4r\t{%S0.<Vtype> - %V0.<Vtype>}, %1";
+      default: gcc_unreachable ();
+    }
+  }
+  [(set_attr "type" "neon_load<nregs>_all_lanes<q>")]
 )
 
-(define_insn "aarch64_ld2<vstruct_elt>_dreg"
-  [(set (match_operand:VSTRUCT_2DX 0 "register_operand" "=w")
-	(unspec:VSTRUCT_2DX [
-	  (match_operand:VSTRUCT_2DX 1 "aarch64_simd_struct_operand" "Utv")]
-	  UNSPEC_LD2_DREG))]
+(define_insn "@aarch64_simd_load_lane<mode>"
+  [(set (match_operand:VSTRUCT_QD 0 "register_operand" "=w")
+	(unspec:VSTRUCT_QD [
+		(match_operand:BLK 1 "aarch64_simd_struct_operand" "Utv")
+		(match_operand:VSTRUCT_QD 2 "register_operand" "0")
+		(match_operand:SI 3 "immediate_operand" "i")]
+		UNSPEC_LOAD_LANE))]
   "TARGET_SIMD"
-  "ld1\\t{%S0.1d - %T0.1d}, %1"
-  [(set_attr "type" "neon_load1_2reg<q>")]
+  {
+    operands[3] = aarch64_endian_lane_rtx (<VSTRUCT_ELT>mode, INTVAL (operands[3]));
+    switch (<nregs>)
+    {
+      case 2: return "ld2\t{%S0.<Vetype> - %T0.<Vetype>}[%3], %1";
+      case 3: return "ld3\t{%S0.<Vetype> - %U0.<Vetype>}[%3], %1";
+      case 4: return "ld4\t{%S0.<Vetype> - %V0.<Vetype>}[%3], %1";
+      default: gcc_unreachable ();
+    }
+  }
+  [(set_attr "type" "neon_load<nregs>_one_lane")]
 )
-
-(define_insn "aarch64_ld3<vstruct_elt>_dreg"
-  [(set (match_operand:VSTRUCT_3DNX 0 "register_operand" "=w")
-	(unspec:VSTRUCT_3DNX [
-	  (match_operand:VSTRUCT_3DNX 1 "aarch64_simd_struct_operand" "Utv")]
-	  UNSPEC_LD3_DREG))]
-  "TARGET_SIMD"
-  "ld3\\t{%S0.<Vtype> - %U0.<Vtype>}, %1"
-  [(set_attr "type" "neon_load3_3reg<q>")]
-)
-
-(define_insn "aarch64_ld3<vstruct_elt>_dreg"
-  [(set (match_operand:VSTRUCT_3DX 0 "register_operand" "=w")
-	(unspec:VSTRUCT_3DX [
-	  (match_operand:VSTRUCT_3DX 1 "aarch64_simd_struct_operand" "Utv")]
-	  UNSPEC_LD3_DREG))]
-  "TARGET_SIMD"
-  "ld1\\t{%S0.1d - %U0.1d}, %1"
-  [(set_attr "type" "neon_load1_3reg<q>")]
-)
-
-(define_insn "aarch64_ld4<vstruct_elt>_dreg"
-  [(set (match_operand:VSTRUCT_4DNX 0 "register_operand" "=w")
-	(unspec:VSTRUCT_4DNX [
-	  (match_operand:VSTRUCT_4DNX 1 "aarch64_simd_struct_operand" "Utv")]
-	  UNSPEC_LD4_DREG))]
-  "TARGET_SIMD"
-  "ld4\\t{%S0.<Vtype> - %V0.<Vtype>}, %1"
-  [(set_attr "type" "neon_load4_4reg<q>")]
-)
-
-(define_insn "aarch64_ld4<vstruct_elt>_dreg"
-  [(set (match_operand:VSTRUCT_4DX 0 "register_operand" "=w")
-	(unspec:VSTRUCT_4DX [
-	  (match_operand:VSTRUCT_4DX 1 "aarch64_simd_struct_operand" "Utv")]
-	  UNSPEC_LD4_DREG))]
-  "TARGET_SIMD"
-  "ld1\\t{%S0.1d - %V0.1d}, %1"
-  [(set_attr "type" "neon_load1_4reg<q>")]
-)
-
-(define_expand "@aarch64_ld<nregs><vstruct_elt>"
- [(match_operand:VSTRUCT_D 0 "register_operand")
-  (match_operand:DI 1 "register_operand")]
-  "TARGET_SIMD"
-{
-  rtx mem = gen_rtx_MEM (<MODE>mode, operands[1]);
-  emit_insn (gen_aarch64_ld<nregs><vstruct_elt>_dreg (operands[0], mem));
-  DONE;
-})
-
-(define_expand "@aarch64_ld1<VALL_F16:mode>"
- [(match_operand:VALL_F16 0 "register_operand")
-  (match_operand:DI 1 "register_operand")]
-  "TARGET_SIMD"
-{
-  machine_mode mode = <VALL_F16:MODE>mode;
-  rtx mem = gen_rtx_MEM (mode, operands[1]);
-
-  if (BYTES_BIG_ENDIAN)
-    emit_insn (gen_aarch64_be_ld1<VALL_F16:mode> (operands[0], mem));
-  else
-    emit_move_insn (operands[0], mem);
-  DONE;
-})
-
-(define_expand "@aarch64_ld<nregs><vstruct_elt>"
- [(match_operand:VSTRUCT_Q 0 "register_operand")
-  (match_operand:DI 1 "register_operand")]
-  "TARGET_SIMD"
-{
-  rtx mem = gen_rtx_MEM (<MODE>mode, operands[1]);
-  emit_insn (gen_aarch64_simd_ld<nregs><vstruct_elt> (operands[0], mem));
-  DONE;
-})
-
-(define_expand "@aarch64_ld1x2<vstruct_elt>"
- [(match_operand:VSTRUCT_2QD 0 "register_operand")
-  (match_operand:DI 1 "register_operand")]
-  "TARGET_SIMD"
-{
-  machine_mode mode = <MODE>mode;
-  rtx mem = gen_rtx_MEM (mode, operands[1]);
-
-  emit_insn (gen_aarch64_simd_ld1<vstruct_elt>_x2 (operands[0], mem));
-  DONE;
-})
-
-(define_expand "@aarch64_ld<nregs>_lane<vstruct_elt>"
-  [(match_operand:VSTRUCT_QD 0 "register_operand")
-	(match_operand:DI 1 "register_operand")
-	(match_operand:VSTRUCT_QD 2 "register_operand")
-	(match_operand:SI 3 "immediate_operand")]
-  "TARGET_SIMD"
-{
-  rtx mem = gen_rtx_MEM (BLKmode, operands[1]);
-  set_mem_size (mem, GET_MODE_SIZE (GET_MODE_INNER (<MODE>mode)) * <nregs>);
-
-  aarch64_simd_lane_bounds (operands[3], 0,
-		GET_MODE_NUNITS (<MODE>mode).to_constant () / <nregs>, NULL);
-  emit_insn (gen_aarch64_vec_load_lanes<mode>_lane<vstruct_elt> (operands[0],
-				mem, operands[2], operands[3]));
-  DONE;
-})
 
 ;; Permuted-store expanders for neon intrinsics.
 
@@ -9486,6 +8851,21 @@
 			   operands[2], operands[3], <nunits>);
   DONE;
 })
+
+(define_expand "@aarch64_qtbl<VB:mode><QTBL:mode>"
+  [(set (match_operand:VB 0 "register_operand")
+	(unspec:VB [(match_operand:QTBL 1 "register_operand")
+		    (match_operand:VB 2 "register_operand")]
+		   UNSPEC_TBL))]
+  "TARGET_SIMD")
+
+(define_expand "@aarch64_qtbx<VB:mode><QTBL:mode>"
+  [(set (match_operand:VB 0 "register_operand")
+	(unspec:VB [(match_operand:VB 1 "register_operand")
+		    (match_operand:QTBL 2 "register_operand")
+		    (match_operand:VB 3 "register_operand")]
+		   UNSPEC_TBX))]
+  "TARGET_SIMD")
 
 (define_insn "aarch64_qtbl1<mode>"
   [(set (match_operand:VB 0 "register_operand" "=w")
@@ -9649,116 +9029,24 @@
   [(set_attr "type" "neon_rev<q>")]
 )
 
-(define_insn "aarch64_st2<vstruct_elt>_dreg"
-  [(set (match_operand:VSTRUCT_2DNX 0 "aarch64_simd_struct_operand" "=Utv")
-	(unspec:VSTRUCT_2DNX [
-		(match_operand:VSTRUCT_2DNX 1 "register_operand" "w")]
-		UNSPEC_ST2))]
+(define_insn "@aarch64_simd_store_lane<mode>"
+  [(set (match_operand:BLK 0 "aarch64_simd_struct_operand" "=Utv")
+	(unspec:BLK [(match_operand:VSTRUCT_QD 1 "register_operand" "w")
+		     (match_operand:SI 2 "immediate_operand" "i")]
+		     UNSPEC_STORE_LANE))]
   "TARGET_SIMD"
-  "st2\\t{%S1.<Vtype> - %T1.<Vtype>}, %0"
-  [(set_attr "type" "neon_store2_2reg")]
+  {
+    operands[2] = aarch64_endian_lane_rtx (<VSTRUCT_ELT>mode, INTVAL (operands[2]));
+    switch (<nregs>)
+    {
+      case 2: return "st2\t{%S1.<Vetype> - %T1.<Vetype>}[%2], %0";
+      case 3: return "st3\t{%S1.<Vetype> - %U1.<Vetype>}[%2], %0";
+      case 4: return "st4\t{%S1.<Vetype> - %V1.<Vetype>}[%2], %0";
+      default: gcc_unreachable ();
+    }
+  }
+  [(set_attr "type" "neon_store<nregs>_one_lane<q>")]
 )
-
-(define_insn "aarch64_st2<vstruct_elt>_dreg"
-  [(set (match_operand:VSTRUCT_2DX 0 "aarch64_simd_struct_operand" "=Utv")
-	(unspec:VSTRUCT_2DX [
-		(match_operand:VSTRUCT_2DX 1 "register_operand" "w")]
-		UNSPEC_ST2))]
-  "TARGET_SIMD"
-  "st1\\t{%S1.1d - %T1.1d}, %0"
-  [(set_attr "type" "neon_store1_2reg")]
-)
-
-(define_insn "aarch64_st3<vstruct_elt>_dreg"
-  [(set (match_operand:VSTRUCT_3DNX 0 "aarch64_simd_struct_operand" "=Utv")
-	(unspec:VSTRUCT_3DNX [
-		(match_operand:VSTRUCT_3DNX 1 "register_operand" "w")]
-		UNSPEC_ST3))]
-  "TARGET_SIMD"
-  "st3\\t{%S1.<Vtype> - %U1.<Vtype>}, %0"
-  [(set_attr "type" "neon_store3_3reg")]
-)
-
-(define_insn "aarch64_st3<vstruct_elt>_dreg"
-  [(set (match_operand:VSTRUCT_3DX 0 "aarch64_simd_struct_operand" "=Utv")
-	(unspec:VSTRUCT_3DX [
-		(match_operand:VSTRUCT_3DX 1 "register_operand" "w")]
-		UNSPEC_ST3))]
-  "TARGET_SIMD"
-  "st1\\t{%S1.1d - %U1.1d}, %0"
-  [(set_attr "type" "neon_store1_3reg")]
-)
-
-(define_insn "aarch64_st4<vstruct_elt>_dreg"
-  [(set (match_operand:VSTRUCT_4DNX 0 "aarch64_simd_struct_operand" "=Utv")
-	(unspec:VSTRUCT_4DNX [
-		(match_operand:VSTRUCT_4DNX 1 "register_operand" "w")]
-		UNSPEC_ST4))]
-  "TARGET_SIMD"
-  "st4\\t{%S1.<Vtype> - %V1.<Vtype>}, %0"
-  [(set_attr "type" "neon_store4_4reg")]
-)
-
-(define_insn "aarch64_st4<vstruct_elt>_dreg"
-  [(set (match_operand:VSTRUCT_4DX 0 "aarch64_simd_struct_operand" "=Utv")
-	(unspec:VSTRUCT_4DX [
-		(match_operand:VSTRUCT_4DX 1 "register_operand" "w")]
-		UNSPEC_ST4))]
-  "TARGET_SIMD"
-  "st1\\t{%S1.1d - %V1.1d}, %0"
-  [(set_attr "type" "neon_store1_4reg")]
-)
-
-(define_expand "@aarch64_st<nregs><vstruct_elt>"
- [(match_operand:DI 0 "register_operand")
-  (match_operand:VSTRUCT_D 1 "register_operand")]
-  "TARGET_SIMD"
-{
-  rtx mem = gen_rtx_MEM (<MODE>mode, operands[0]);
-  emit_insn (gen_aarch64_st<nregs><vstruct_elt>_dreg (mem, operands[1]));
-  DONE;
-})
-
-(define_expand "@aarch64_st<nregs><vstruct_elt>"
- [(match_operand:DI 0 "register_operand")
-  (match_operand:VSTRUCT_Q 1 "register_operand")]
-  "TARGET_SIMD"
-{
-  rtx mem = gen_rtx_MEM (<MODE>mode, operands[0]);
-  emit_insn (gen_aarch64_simd_st<nregs><vstruct_elt> (mem, operands[1]));
-  DONE;
-})
-
-(define_expand "@aarch64_st<nregs>_lane<vstruct_elt>"
- [(match_operand:DI 0 "register_operand")
-  (match_operand:VSTRUCT_QD 1 "register_operand")
-  (match_operand:SI 2 "immediate_operand")]
-  "TARGET_SIMD"
-{
-  rtx mem = gen_rtx_MEM (BLKmode, operands[0]);
-  set_mem_size (mem, GET_MODE_SIZE (GET_MODE_INNER (<MODE>mode)) * <nregs>);
-
-  aarch64_simd_lane_bounds (operands[2], 0,
-		GET_MODE_NUNITS (<MODE>mode).to_constant () / <nregs>, NULL);
-  emit_insn (gen_aarch64_vec_store_lanes<mode>_lane<vstruct_elt> (mem,
-					operands[1], operands[2]));
-  DONE;
-})
-
-(define_expand "@aarch64_st1<VALL_F16:mode>"
- [(match_operand:DI 0 "register_operand")
-  (match_operand:VALL_F16 1 "register_operand")]
-  "TARGET_SIMD"
-{
-  machine_mode mode = <VALL_F16:MODE>mode;
-  rtx mem = gen_rtx_MEM (mode, operands[0]);
-
-  if (BYTES_BIG_ENDIAN)
-    emit_insn (gen_aarch64_be_st1<VALL_F16:mode> (mem, operands[1]));
-  else
-    emit_move_insn (mem, operands[1]);
-  DONE;
-})
 
 ;; Standard pattern name vec_init<mode><Vel>.
 
@@ -9788,17 +9076,6 @@
   "ld1r\\t{%0.<Vtype>}, %1"
   [(set_attr "type" "neon_load1_all_lanes")]
 )
-
-(define_insn "aarch64_simd_ld1<vstruct_elt>_x2"
-  [(set (match_operand:VSTRUCT_2QD 0 "register_operand" "=w")
-	(unspec:VSTRUCT_2QD [
-	    (match_operand:VSTRUCT_2QD 1 "aarch64_simd_struct_operand" "Utv")]
-	    UNSPEC_LD1))]
-  "TARGET_SIMD"
-  "ld1\\t{%S0.<Vtype> - %T0.<Vtype>}, %1"
-  [(set_attr "type" "neon_load1_2reg<q>")]
-)
-
 
 (define_insn "@aarch64_frecpe<mode>"
   [(set (match_operand:VHSDF_HSDF 0 "register_operand" "=w")
@@ -10847,6 +10124,91 @@
   [(set_attr "type" "crypto_pmull")]
 )
 
+;; Carry-less multiplication.  clmul<mode>3 returns the low half of the
+;; product.  clmul_widen<mode>3 returns the low half in operand 0 and the
+;; high half in operand 1.  The DImode pattern also serves narrower modes,
+;; which the middle-end zero-extends to DImode.  Advanced SIMD PMULL is
+;; used when available.  Otherwise SVE2 PMULLB is used, which is also
+;; available in streaming mode.
+
+(define_expand "clmuldi3"
+  [(match_operand:DI 0 "register_operand")
+   (match_operand:DI 1 "register_operand")
+   (match_operand:DI 2 "register_operand")]
+  "(TARGET_AES && TARGET_NON_STREAMING) || TARGET_SVE_AES"
+{
+  if (TARGET_AES && TARGET_NON_STREAMING)
+    {
+      rtx prod = gen_reg_rtx (TImode);
+      emit_insn (gen_aarch64_crypto_pmulldi (prod, operands[1], operands[2]));
+      emit_move_insn (operands[0], gen_lowpart (DImode, prod));
+    }
+  else
+    aarch64_expand_sve_clmul (operands[0], NULL_RTX, operands[1], operands[2]);
+  DONE;
+})
+
+(define_expand "clmul_widendi3"
+  [(match_operand:DI 0 "register_operand")
+   (match_operand:DI 1 "register_operand")
+   (match_operand:DI 2 "register_operand")
+   (match_operand:DI 3 "register_operand")]
+  "(TARGET_AES && TARGET_NON_STREAMING) || TARGET_SVE_AES"
+{
+  if (TARGET_AES && TARGET_NON_STREAMING)
+    {
+      rtx prod = gen_reg_rtx (TImode);
+      emit_insn (gen_aarch64_crypto_pmulldi (prod, operands[2], operands[3]));
+      emit_move_insn (operands[0], gen_lowpart (DImode, prod));
+      emit_insn (gen_vec_extractv2didi (operands[1],
+					gen_lowpart (V2DImode, prod),
+					aarch64_endian_lane_rtx (V2DImode, 1)));
+    }
+  else
+    aarch64_expand_sve_clmul (operands[0], operands[1], operands[2],
+			      operands[3]);
+  DONE;
+})
+
+;; Without the 64-bit PMULL, 32-bit operands use SVE2 PMULLB.
+(define_expand "clmul_widensi3"
+  [(match_operand:SI 0 "register_operand")
+   (match_operand:SI 1 "register_operand")
+   (match_operand:SI 2 "register_operand")
+   (match_operand:SI 3 "register_operand")]
+  "TARGET_SVE2 && !(TARGET_AES && TARGET_NON_STREAMING)"
+{
+  aarch64_expand_sve_clmul (operands[0], operands[1], operands[2],
+			    operands[3]);
+  DONE;
+})
+
+(define_expand "clmul_widenqi3"
+  [(match_operand:QI 0 "register_operand")
+   (match_operand:QI 1 "register_operand")
+   (match_operand:QI 2 "register_operand")
+   (match_operand:QI 3 "register_operand")]
+  "TARGET_SIMD || TARGET_SVE2"
+{
+  if (TARGET_SIMD)
+    {
+      rtx x = gen_reg_rtx (V8QImode);
+      rtx y = gen_reg_rtx (V8QImode);
+      rtx prod = gen_reg_rtx (V8HImode);
+      rtx half = gen_lowpart (HImode, prod);
+      emit_insn (gen_aarch64_simd_dupv8qi (x, operands[2]));
+      emit_insn (gen_aarch64_simd_dupv8qi (y, operands[3]));
+      emit_insn (gen_aarch64_pmullv8qi (prod, x, y));
+      emit_move_insn (operands[0], gen_lowpart (QImode, half));
+      rtx hi = expand_shift (RSHIFT_EXPR, HImode, half, 8, NULL_RTX, 1);
+      emit_move_insn (operands[1], gen_lowpart (QImode, hi));
+    }
+  else
+    aarch64_expand_sve_clmul (operands[0], operands[1], operands[2],
+			      operands[3]);
+  DONE;
+})
+
 ;; Sign- or zero-extend a 64-bit integer vector to a 128-bit vector.
 (define_insn_and_split "<optab><Vnarrowq><mode>2"
   [(set (match_operand:VQN 0 "register_operand" "=w")
@@ -10870,13 +10232,6 @@
   [(set_attr "type" "neon_shift_imm_long")]
 )
 
-(define_expand "aarch64_<su>xtl<mode>"
-  [(set (match_operand:VQN 0 "register_operand" "=w")
-	(ANY_EXTEND:VQN (match_operand:<VNARROWQ> 1 "register_operand" "w")))]
-  "TARGET_SIMD"
-  ""
-)
-
 ;; Truncate a 128-bit integer vector to a 64-bit vector.
 (define_insn "trunc<mode><Vnarrowq>2<vczle><vczbe>"
   [(set (match_operand:<VNARROWQ> 0 "register_operand" "=w")
@@ -10884,15 +10239,6 @@
   "TARGET_SIMD"
   "xtn\t%0.<Vntype>, %1.<Vtype>"
   [(set_attr "type" "neon_move_narrow_q")]
-)
-
-;; Expander for the intrinsics that only takes one mode unlike the two-mode
-;; trunc optab.
-(define_expand "aarch64_xtn<mode>"
-  [(set (match_operand:<VNARROWQ> 0 "register_operand")
-       (truncate:<VNARROWQ> (match_operand:VQN 1 "register_operand")))]
-  "TARGET_SIMD"
-  {}
 )
 
 (define_insn "aarch64_bfdot<mode>"
@@ -10936,6 +10282,18 @@
                     UNSPEC_BFMMLA)))]
   "TARGET_BF16_SIMD"
   "bfmmla\\t%0.4s, %2.8h, %3.8h"
+  [(set_attr "type" "neon_fp_mla_s_q")]
+)
+
+;; fmmla
+(define_insn "@aarch64_fmmlaq<mode>"
+  [(set (match_operand:VQ_HSF_F16_FMMLA 0 "register_operand" "=w")
+        (plus:VQ_HSF_F16_FMMLA (match_operand:VQ_HSF_F16_FMMLA 1 "register_operand" "0")
+                               (unspec:VQ_HSF_F16_FMMLA [(match_operand:V8HF 2 "register_operand" "w")
+                                                         (match_operand:V8HF 3 "register_operand" "w")]
+                                UNSPEC_FMMLA)))]
+  ""
+  "fmmla\t%0.<Vtype>, %2.8h, %3.8h"
   [(set_attr "type" "neon_fp_mla_s_q")]
 )
 
@@ -11243,15 +10601,89 @@
 )
 
 (define_insn "@aarch64_<insn><mode>"
-  [(set (match_operand:VDQ_HSF_FMMLA 0 "register_operand")
-	(unspec:VDQ_HSF_FMMLA
+  [(set (match_operand:VQ_HSF_F8_FMMLA 0 "register_operand")
+	(unspec:VQ_HSF_F8_FMMLA
 	 [(match_operand:V16QI 2 "register_operand")
 	  (match_operand:V16QI 3 "register_operand")
-	  (match_operand:VDQ_HSF_FMMLA 1 "register_operand")
+	  (match_operand:VQ_HSF_F8_FMMLA 1 "register_operand")
 	  (reg:DI FPM_REGNUM)]
 	 FMMLA))]
   ""
   {@ [ cons: =0 , 1 , 2 , 3 ]
      [ w        , 0 , w , w ] <insn>\t%0.<Vtype>, %2.16b, %3.16b
   }
+)
+
+(define_expand "vec_load_lanes<mode><vstruct_elt>"
+  [(set (match_operand:VSTRUCT_INTERLEAVED 0 "register_operand")
+	(unspec:VSTRUCT_INTERLEAVED [
+		(match_operand:VSTRUCT_INTERLEAVED 1 "aarch64_simd_struct_operand")]
+		UNSPEC_LOAD_INTERLEAVED))]
+  "TARGET_SIMD"
+{
+  if (BYTES_BIG_ENDIAN)
+    {
+      rtx tmp = gen_reg_rtx (<MODE>mode);
+      rtx mask = aarch64_reverse_mask (<VSTRUCT_ELT>mode,
+			GET_MODE_NUNITS (<MODE>mode).to_constant () / <nregs>);
+      emit_insn (gen_aarch64_load_interleaved<mode> (tmp, operands[1]));
+      emit_insn (gen_aarch64_rev_reglist<mode> (operands[0], tmp, mask));
+    }
+  else
+    emit_insn (gen_aarch64_load_interleaved<mode> (operands[0], operands[1]));
+  DONE;
+})
+(define_insn "@aarch64_load_interleaved<mode>"
+  [(set (match_operand:VSTRUCT_QDNX 0 "register_operand" "=w")
+	(unspec:VSTRUCT_QDNX [
+	  (match_operand:VSTRUCT_QDNX 1 "aarch64_simd_struct_operand" "Utv")]
+	  UNSPEC_LOAD_INTERLEAVED))]
+  "TARGET_SIMD"
+  {
+    switch (<nregs>)
+    {
+      case 2: return "ld2\t{%S0.<Vtype> - %T0.<Vtype>}, %1";
+      case 3: return "ld3\t{%S0.<Vtype> - %U0.<Vtype>}, %1";
+      case 4: return "ld4\t{%S0.<Vtype> - %V0.<Vtype>}, %1";
+      default: gcc_unreachable();
+    }
+  }
+  [(set_attr "type" "neon_load<nregs>_<nregs>reg<q>")]
+)
+
+(define_expand "vec_store_lanes<mode><vstruct_elt>"
+  [(set (match_operand:VSTRUCT_INTERLEAVED 0 "aarch64_simd_struct_operand")
+	(unspec:VSTRUCT_INTERLEAVED [
+		(match_operand:VSTRUCT_INTERLEAVED 1 "register_operand")]
+		UNSPEC_STORE_INTERLEAVED))]
+  "TARGET_SIMD"
+{
+  if (BYTES_BIG_ENDIAN)
+    {
+      rtx tmp = gen_reg_rtx (<MODE>mode);
+      rtx mask = aarch64_reverse_mask (<VSTRUCT_ELT>mode,
+			GET_MODE_NUNITS (<MODE>mode).to_constant () / <nregs>);
+      emit_insn (gen_aarch64_rev_reglist<mode> (tmp, operands[1], mask));
+      emit_insn (gen_aarch64_store_interleaved<mode> (operands[0], tmp));
+    }
+  else
+    emit_insn (gen_aarch64_store_interleaved<mode> (operands[0], operands[1]));
+  DONE;
+})
+(define_insn "@aarch64_store_interleaved<mode>"
+  [(set (match_operand:VSTRUCT_QDNX 0 "aarch64_simd_struct_operand" "=Utv")
+	(unspec:VSTRUCT_QDNX [
+		(match_operand:VSTRUCT_QDNX 1 "register_operand" "w")]
+		UNSPEC_STORE_INTERLEAVED))]
+  "TARGET_SIMD"
+  {
+    switch (<nregs>)
+    {
+      case 2: return "st2\t{%S1.<Vtype> - %T1.<Vtype>}, %0";
+      case 3: return "st3\t{%S1.<Vtype> - %U1.<Vtype>}, %0";
+      case 4: return "st4\t{%S1.<Vtype> - %V1.<Vtype>}, %0";
+      default: gcc_unreachable();
+    }
+  }
+  [(set_attr "type" "neon_store<nregs>_<nregs>reg<q>")]
 )

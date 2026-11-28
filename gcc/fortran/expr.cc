@@ -4007,6 +4007,24 @@ gfc_check_type_spec_parms (gfc_expr *expr1, gfc_expr *expr2,
 }
 
 
+/* Used by the backend to decide when and where a hidden PDT should be
+   passed to a PDT dummy.  */
+
+bool gfc_pdt_requires_hidden_arg (gfc_symbol *arg)
+{
+  if (IS_PDT (arg)
+      && (arg->attr.allocatable || arg->attr.pointer))
+    return true;
+
+  if (IS_CLASS_PDT (arg)
+      && (CLASS_DATA (arg)->attr.allocatable
+	  || CLASS_DATA (arg)->attr.class_pointer))
+    return true;
+
+  return false;
+}
+
+
 /* Given an assignable expression and an arbitrary expression, make
    sure that the assignment can take place.  Only add a call to the intrinsic
    conversion routines, when allow_convert is set.  When this assign is a
@@ -6541,6 +6559,13 @@ gfc_is_simply_contiguous (gfc_expr *expr, bool strict, bool permit_element)
 
       if (ar->dimen_type[i] == DIMEN_ELEMENT)
 	{
+	  /* An extent of one does not hurt as long as we aren't strict.  */
+	  if (ar->as  && ar->as->lower[i] && ar->as->upper[i]
+	      && ar->start[i]
+	      && gfc_dep_compare_expr (ar->as->lower[i], ar->as->upper[i]) == 0
+	      && gfc_dep_compare_expr (ar->as->lower[i], ar->start[i]) == 0)
+	    continue;
+
 	  colon = false;
 	  continue;
 	}
@@ -6929,8 +6954,9 @@ gfc_check_vardef_context (gfc_expr* e, bool pointer, bool alloc_obj,
 	      && sym->assoc->target && sym->assoc->target->symtree
 	      && sym->assoc->target->symtree->n.sym->attr.intent == INTENT_IN)))
     {
-      const char *name = (sym->attr.select_type_temporary
-			  ? sym->assoc->target->symtree->name : sym->name);
+      gfc_symtree *dummy = (sym->attr.select_type_temporary
+			    ? sym->assoc->target->symtree : e->symtree);
+      const char *name = dummy->name;
       if (pointer && is_pointer)
 	{
 	  if (context)
@@ -6939,7 +6965,8 @@ gfc_check_vardef_context (gfc_expr* e, bool pointer, bool alloc_obj,
 		       name, context, &e->where);
 	  return false;
 	}
-      if (!pointer && !is_pointer && !sym->attr.pointer)
+      /* Only a nonpointer INTENT(IN) object is barred here (F2023:C846).  */
+      if (!pointer && !is_pointer && !IS_POINTER (dummy->n.sym))
 	{
 	  if (context)
 	    gfc_error ("Dummy argument %qs with INTENT(IN) in variable"

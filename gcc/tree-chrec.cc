@@ -127,16 +127,6 @@ chrec_fold_plus_poly_poly (enum tree_code code,
 
   if (chrec_zerop (right))
     return left;
-  /* When we have an evolution in a non-wrapping type and in the process of
-     accumulating CHREC_RIGHT there was overflow this indicates in the
-     association that happened in accumulating the CHRECs clearly involved UB.
-     Avoid this.  When accumulating two CHRECs we basically turn
-     (a + INCR1) + INCR2 into a + (INCR1 + INCR2) which is not always valid.
-     Note this check only catches few invalid cases.  */
-  else if ((INTEGRAL_TYPE_P (type) && ! TYPE_OVERFLOW_WRAPS (type))
-	   && TREE_CODE (right) == INTEGER_CST
-	   && TREE_OVERFLOW (right))
-    return chrec_dont_know;
   else
     return build_polynomial_chrec
       (CHREC_VARIABLE (poly0), left, right);
@@ -163,22 +153,22 @@ chrec_fold_multiply_poly_poly (tree type,
   gcc_checking_assert (useless_type_conversion_p (type, chrec_type (poly0))
 		       && useless_type_conversion_p (type, chrec_type (poly1)));
 
-  /* {a, +, b}_1 * {c, +, d}_2  ->  {c*{a, +, b}_1, +, d}_2,
-     {a, +, b}_2 * {c, +, d}_1  ->  {a*{c, +, d}_1, +, b}_2,
+  /* {a, +, b}_1 * {c, +, d}_2  ->  {c*{a, +, b}_1, +, d*{a, +, b}_1}_2,
+     {a, +, b}_2 * {c, +, d}_1  ->  {a*{c, +, d}_1, +, b*{c, +, d}_1}_2,
      {a, +, b}_x * {c, +, d}_x  ->  {a*c, +, a*d + b*c + b*d, +, 2*b*d}_x.  */
   if (flow_loop_nested_p (loop0, loop1))
     /* poly0 is a constant wrt. poly1.  */
     return build_polynomial_chrec
       (CHREC_VARIABLE (poly1),
        chrec_fold_multiply (type, CHREC_LEFT (poly1), poly0),
-       CHREC_RIGHT (poly1));
+       chrec_fold_multiply (type, CHREC_RIGHT (poly1), poly0));
 
   if (flow_loop_nested_p (loop1, loop0))
     /* poly1 is a constant wrt. poly0.  */
     return build_polynomial_chrec
       (CHREC_VARIABLE (poly0),
        chrec_fold_multiply (type, CHREC_LEFT (poly0), poly1),
-       CHREC_RIGHT (poly0));
+       chrec_fold_multiply (type, CHREC_RIGHT (poly0), poly1));
 
   if (loop0 != loop1)
     {

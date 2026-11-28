@@ -2270,22 +2270,109 @@ merge_classes (enum x86_64_reg_class class1, enum x86_64_reg_class class2)
   return X86_64_SSE_CLASS;
 }
 
+/* ABI changes of classify_argument that are diagnosed by -Wpsabi.  Each
+   of them is a place where the classification differs from the one of an
+   older GCC release.
+
+   To add a change, add a bit here and a case to inform_psabi_change, and
+   call psabi_new_behavior_p at the place where the classification
+   depends on it.  */
+
+enum psabi_change
+{
+  PSABI_FLEXIBLE_ARRAY_STRUCT = 1 << 0,
+  PSABI_ZERO_WIDTH_BITFIELD = 1 << 1,
+  PSABI_UNALIGNED_MEMBER = 1 << 2
+};
+
+/* State of the classification, shared by all recursive calls.  */
+
+struct classify_state
+{
+  /* The changes whose new behavior was applied.  */
+  unsigned int seen;
+  /* The changes that are classified with the old behavior.  */
+  unsigned int legacy;
+};
+
+/* Return true if the new behavior of CHANGE should be applied and record
+   it in STATE.  This is called only if the classification of the current
+   field or member depends on CHANGE.  The old behavior is selected by
+   the wrapper of classify_argument to find out whether CHANGE alters the
+   classification of the whole type.
+
+   A change can use this only if the code that follows an unsuccessful
+   call classifies the type exactly as the older GCC release did.  The
+   notes for the older changes that do not satisfy this are emitted
+   directly where the classification differs.  */
+
+static bool
+psabi_new_behavior_p (classify_state &state, unsigned int change)
+{
+  if (state.legacy & change)
+    return false;
+
+  state.seen |= change;
+  return true;
+}
+
+/* Return true if TYPE is a flexible array member type.  */
+
+static bool
+flexible_array_p (const_tree type)
+{
+  return (TYPE_MODE (type) == BLKmode
+	  && TREE_CODE (type) == ARRAY_TYPE
+	  && TYPE_SIZE (type) == NULL_TREE
+	  && TYPE_DOMAIN (type) != NULL_TREE
+	  && TYPE_MAX_VALUE (TYPE_DOMAIN (type)) == NULL_TREE);
+}
+
+/* Return true if a member of type TYPE at bit offset BIT_POS violates
+   the psABI rule that an object containing unaligned fields has class
+   MEMORY.  The alignment of scalar members is checked at the leaves of
+   classify_argument, but that check is skipped for an aggregate whose
+   only fields are bit-fields, and for _BitInt(N) with N > 32, whose WORDS
+   includes the bit offset.  Check the offset against the alignment of
+   the member's type for aggregates and _BitInt here, and for an array of
+   them against the alignment of its element type.
+
+   Use the natural alignment of the type, like the check of scalar members
+   does with the mode alignment, and not the alignment of a variant that
+   the aligned attribute of a typedef has raised or lowered.  */
+
+static bool
+misaligned_member_p (tree type, HOST_WIDE_INT bit_pos)
+{
+  type = TYPE_MAIN_VARIANT (strip_array_types (type));
+  return ((AGGREGATE_TYPE_P (type) || BITINT_TYPE_P (type))
+	  && bit_pos % TYPE_ALIGN (type) != 0);
+}
+
 /* Classify the argument of type TYPE and mode MODE.
    CLASSES will be filled by the register class used to pass each word
    of the operand.  The number of words is returned.  In case the parameter
    should be passed in memory, 0 is returned. As a special case for zero
    sized containers, classes[0] will be NO_CLASS and 1 is returned.
 
-   BIT_OFFSET is used internally for handling records and specifies offset
-   of the offset in bits modulo 512 to avoid overflow cases.
+   BIT_OFFSET is used internally when classifying aggregates (records,
+   arrays and unions).  It is the position of TYPE, in bits, from the start
+   of the outermost object being classified, taken modulo 512 to avoid
+   overflow cases.  It is 0 for the outermost type.
 
-   See the x86-64 PS ABI for details.
-*/
+   CLASSES is indexed relative to the first eightbyte of TYPE.  When
+   computing which eightbytes a field or element occupies, only
+   BIT_OFFSET % 64 (the misalignment of TYPE within its first eightbyte)
+   is added to its position, because whole eightbytes are accounted for by
+   the caller when it merges the returned classes.  Alignment checks and
+   the recursive classification of members use the full BIT_OFFSET.
+
+   See the x86-64 PS ABI for details.  */
 
 static int
 classify_argument (machine_mode mode, const_tree type,
 		   enum x86_64_reg_class classes[MAX_CLASSES], int bit_offset,
-		   int &zero_width_bitfields)
+		   classify_state &state)
 {
   HOST_WIDE_INT bytes
     = mode == BLKmode ? int_size_in_bytes (type) : (int) GET_MODE_SIZE (mode);
@@ -2329,124 +2416,183 @@ classify_argument (machine_mode mode, const_tree type,
       switch (TREE_CODE (type))
 	{
 	case RECORD_TYPE:
-	  /* And now merge the fields of structure.  */
+	  /* Merge the classes of the fields of the structure.  */
 	  for (field = TYPE_FIELDS (type); field; field = DECL_CHAIN (field))
 	    {
 	      if (TREE_CODE (field) == FIELD_DECL)
 		{
-		  int num;
+		  tree field_type = TREE_TYPE (field);
 
-		  if (TREE_TYPE (field) == error_mark_node)
+		  if (field_type == error_mark_node)
 		    continue;
 
-		  /* Bitfields are always classified as integer.  Handle them
-		     early, since later code would consider them to be
-		     misaligned integers.  */
+		  /* Bit position of FIELD relative to the first
+		     eightbyte of TYPE, keeping only the misalignment
+		     within an eightbyte.  */
+		  HOST_WIDE_INT field_rel_bitpos
+		    = bit_offset % 64 + int_bit_position (field);
+
+		  /* Index of the first eightbyte of
+		     TYPE that FIELD occupies.  */
+		  int first_word = field_rel_bitpos / 64;
+
+		  /* Bitfields are always classified as integer.
+		     Handle them early, since later code would
+		     consider them to be misaligned integers.  */
 		  if (DECL_BIT_FIELD (field))
 		    {
 		      if (integer_zerop (DECL_SIZE (field)))
 			{
 			  if (DECL_FIELD_CXX_ZERO_WIDTH_BIT_FIELD (field))
 			    continue;
-			  if (zero_width_bitfields != 2)
-			    {
-			      zero_width_bitfields = 1;
-			      continue;
-			    }
+
+			  if (psabi_new_behavior_p
+			      (state, PSABI_ZERO_WIDTH_BITFIELD))
+			    continue;
 			}
-		      for (i = (int_bit_position (field)
-				+ (bit_offset % 64)) / 8 / 8;
-			   i < ((int_bit_position (field) + (bit_offset % 64))
-			        + tree_to_shwi (DECL_SIZE (field))
-				+ 63) / 8 / 8; i++)
+
+		      HOST_WIDE_INT field_bitsize
+			= tree_to_shwi (DECL_SIZE (field));
+
+		      /* Merge INTEGER into every eightbyte the bit-field
+			 touches, rounding the end up to a whole eightbyte.  */
+		      for (i = first_word;
+			   i < CEIL (field_rel_bitpos + field_bitsize, 64);
+			   i++)
 			classes[i]
 			  = merge_classes (X86_64_INTEGER_CLASS, classes[i]);
 		    }
 		  else
 		    {
-		      int pos;
-
-		      type = TREE_TYPE (field);
-
 		      /* Flexible array member is ignored.  */
-		      if (TYPE_MODE (type) == BLKmode
-			  && TREE_CODE (type) == ARRAY_TYPE
-			  && TYPE_SIZE (type) == NULL_TREE
-			  && TYPE_DOMAIN (type) != NULL_TREE
-			  && (TYPE_MAX_VALUE (TYPE_DOMAIN (type))
-			      == NULL_TREE))
-			{
-			  static bool warned;
+		      if (flexible_array_p (field_type)
+			  && (psabi_new_behavior_p
+			      (state, PSABI_FLEXIBLE_ARRAY_STRUCT)))
+			continue;
 
-			  if (!warned && warn_psabi)
-			    {
-			      warned = true;
-			      inform (input_location,
-				      "the ABI of passing struct with"
-				      " a flexible array member has"
-				      " changed in GCC 4.4");
-			    }
-			  continue;
-			}
-		      num = classify_argument (TYPE_MODE (type), type,
-					       subclasses,
-					       (int_bit_position (field)
-						+ bit_offset) % 512,
-					       zero_width_bitfields);
+		      /* Position of FIELD, in bits, from the start
+			 of the outermost object being classified.  */
+		      HOST_WIDE_INT member_bitpos
+			= bit_offset + int_bit_position (field);
+
+		      if (misaligned_member_p (field_type, member_bitpos)
+			  && (psabi_new_behavior_p
+			      (state, PSABI_UNALIGNED_MEMBER)))
+			return 0;
+
+		      int num = classify_argument (TYPE_MODE (field_type),
+						   field_type, subclasses,
+						   member_bitpos % 512,
+						   state);
 		      if (!num)
 			return 0;
-		      pos = (int_bit_position (field)
-			     + (bit_offset % 64)) / 8 / 8;
-		      for (i = 0; i < num && (i + pos) < words; i++)
-			classes[i + pos]
-			  = merge_classes (subclasses[i], classes[i + pos]);
+
+		      for (i = 0; i < num && (first_word + i) < words; i++)
+			classes[first_word + i]
+			  = merge_classes (subclasses[i],
+					   classes[first_word + i]);
 		    }
 		}
 	    }
 	  break;
 
 	case ARRAY_TYPE:
-	  /* Arrays are handled as small records.  */
+	  /* Arrays are handled as small records.  The psABI classifies each
+	     element, so classify every element at its actual offset and merge
+	     the classes of the elements sharing an eightbyte.  Classifying
+	     only the first element is not enough when the element size is not
+	     a multiple of a word: the elements then sit at different offsets
+	     within their eightbytes, and padding that the classification
+	     ignores (for example from a zero-width bit-field) shifts the
+	     layout.  */
 	  {
-	    int num;
-	    num = classify_argument (TYPE_MODE (TREE_TYPE (type)),
-				     TREE_TYPE (type), subclasses, bit_offset,
-				     zero_width_bitfields);
-	    if (!num)
+	    tree elt_type = TREE_TYPE (type);
+
+	    HOST_WIDE_INT elt_bytes = int_size_in_bytes (elt_type);
+
+	    if (elt_bytes < 0)
 	      return 0;
 
-	    /* The partial classes are now full classes.  */
-	    if (subclasses[0] == X86_64_SSESF_CLASS && bytes != 4)
-	      subclasses[0] = X86_64_SSE_CLASS;
-	    if (subclasses[0] == X86_64_SSEHF_CLASS && bytes != 2)
-	      subclasses[0] = X86_64_SSE_CLASS;
-	    if (subclasses[0] == X86_64_INTEGERSI_CLASS
-		&& !((bit_offset % 64) == 0 && bytes == 4))
-	      subclasses[0] = X86_64_INTEGER_CLASS;
+	    /* An array larger than two eightbytes is passed in registers
+	       only if the first eightbyte is SSE and all the others are
+	       SSEUP, which is possible only for a single element.  */
+	    if (words > 2 && elt_bytes != bytes)
+	      return 0;
 
-	    for (i = 0; i < words; i++)
-	      classes[i] = subclasses[i % num];
+	    /* A zero-sized array is classified by classifying one element.  */
+	    HOST_WIDE_INT nelts = bytes > 0 ? bytes / elt_bytes : 1;
+
+	    HOST_WIDE_INT elt_bitsize = elt_bytes * BITS_PER_UNIT;
+
+	    for (HOST_WIDE_INT k = 0; k < nelts; k++)
+	      {
+		/* Position of element K, in bits, from the start of the
+		   outermost object being classified.  */
+		HOST_WIDE_INT elt_bitpos = bit_offset + k * elt_bitsize;
+
+		int num = classify_argument (TYPE_MODE (elt_type), elt_type,
+					     subclasses, elt_bitpos % 512,
+					     state);
+		if (!num)
+		  return 0;
+
+		/* The partial classes are now full classes, unless the
+		   whole array (BYTES, not just one element) is a single
+		   scalar of that size.  */
+		if (subclasses[0] == X86_64_SSESF_CLASS && bytes != 4)
+		  subclasses[0] = X86_64_SSE_CLASS;
+		if (subclasses[0] == X86_64_SSEHF_CLASS && bytes != 2)
+		  subclasses[0] = X86_64_SSE_CLASS;
+		if (subclasses[0] == X86_64_INTEGERSI_CLASS
+		    && !(bit_offset % 64 == 0 && bytes == 4))
+		  subclasses[0] = X86_64_INTEGER_CLASS;
+
+		/* Bit position of element K relative to the first
+		   eightbyte of the array, keeping only the misalignmen
+		   within an eightbyte.  */
+		HOST_WIDE_INT elt_rel_bitpos
+		  = bit_offset % 64 + k * elt_bitsize;
+
+		/* Index of the first eightbyte of
+		   the array that element K occupies.  */
+		int first_word = elt_rel_bitpos / 64;
+
+		for (i = 0; i < num && (first_word + i) < words; i++)
+		  {
+		    classes[first_word + i]
+		      = merge_classes (subclasses[i], classes[first_word + i]);
+		    if (classes[first_word + i] == X86_64_MEMORY_CLASS)
+		      return 0;
+		  }
+	      }
 
 	    break;
 	  }
+
 	case UNION_TYPE:
 	case QUAL_UNION_TYPE:
-	  /* Unions are similar to RECORD_TYPE but offset is always 0.
-	     */
+	  /* Unions are similar to RECORD_TYPE but offset is always 0.  */
 	  for (field = TYPE_FIELDS (type); field; field = DECL_CHAIN (field))
 	    {
 	      if (TREE_CODE (field) == FIELD_DECL)
 		{
-		  int num;
+		  tree field_type = TREE_TYPE (field);
 
-		  if (TREE_TYPE (field) == error_mark_node)
+		  if (field_type == error_mark_node)
 		    continue;
 
-		  num = classify_argument (TYPE_MODE (TREE_TYPE (field)),
-					   TREE_TYPE (field), subclasses,
-					   bit_offset, zero_width_bitfields);
+		  /* Members of a packed union can be misaligned.  */
+		  if (!DECL_BIT_FIELD (field)
+		      && misaligned_member_p (field_type, bit_offset)
+		      && psabi_new_behavior_p (state, PSABI_UNALIGNED_MEMBER))
+		    return 0;
+
+		  int num = classify_argument (TYPE_MODE (field_type),
+					       field_type, subclasses,
+					       bit_offset, state);
 		  if (!num)
 		    return 0;
+
 		  for (i = 0; i < num && i < words; i++)
 		    classes[i] = merge_classes (subclasses[i], classes[i]);
 		}
@@ -2701,10 +2847,10 @@ classify_argument (machine_mode mode, const_tree type,
     case E_V8BFmode:
     case E_V2DFmode:
     case E_V2DImode:
+    case E_V1TImode:
       classes[0] = X86_64_SSE_CLASS;
       classes[1] = X86_64_SSEUP_CLASS;
       return 2;
-    case E_V1TImode:
     case E_V1DImode:
     case E_V2SFmode:
     case E_V2SImode:
@@ -2736,40 +2882,95 @@ classify_argument (machine_mode mode, const_tree type,
     }
 }
 
-/* Wrapper around classify_argument with the extra zero_width_bitfields
-   argument, to diagnose GCC 12.1 ABI differences for C.  */
+/* Inform about the ABI change CHANGE.  */
+
+static void
+inform_psabi_change (unsigned int change)
+{
+  switch (change)
+    {
+    case PSABI_FLEXIBLE_ARRAY_STRUCT:
+      inform (input_location,
+	      "the ABI of passing struct with a flexible array member"
+	      " has changed in GCC 4.4");
+      break;
+
+    case PSABI_ZERO_WIDTH_BITFIELD:
+      {
+	const char *url
+	  = CHANGES_ROOT_URL "gcc-12/changes.html#zero_width_bitfields";
+
+	inform (input_location,
+		"the ABI of passing C structures with zero-width bit-fields"
+		" has changed in GCC %{12.1%}", url);
+      }
+      break;
+
+    case PSABI_UNALIGNED_MEMBER:
+      inform (input_location,
+	      "the ABI of passing structures and unions with unaligned"
+	      " members has changed in GCC 17.1");
+      break;
+
+    default:
+      gcc_unreachable ();
+    }
+}
+
+/* Wrapper around classify_argument with the extra classify_state
+   argument, to diagnose ABI differences.  */
 
 static int
 classify_argument (machine_mode mode, const_tree type,
 		   enum x86_64_reg_class classes[MAX_CLASSES], int bit_offset)
 {
-  int zero_width_bitfields = 0;
-  static bool warned = false;
-  int n = classify_argument (mode, type, classes, bit_offset,
-			     zero_width_bitfields);
-  if (!zero_width_bitfields || warned || !warn_psabi)
-    return n;
-  enum x86_64_reg_class alt_classes[MAX_CLASSES];
-  zero_width_bitfields = 2;
-  if (classify_argument (mode, type, alt_classes, bit_offset,
-			 zero_width_bitfields) != n)
-    zero_width_bitfields = 3;
-  else
-    for (int i = 0; i < n; i++)
-      if (classes[i] != alt_classes[i])
-	{
-	  zero_width_bitfields = 3;
-	  break;
-	}
-  if (zero_width_bitfields == 3)
-    {
-      warned = true;
-      const char *url
-	= CHANGES_ROOT_URL "gcc-12/changes.html#zero_width_bitfields";
+  /* The changes that have been diagnosed.  */
+  static unsigned int warned = 0;
+  classify_state state = { 0, 0 };
 
-      inform (input_location,
-	      "the ABI of passing C structures with zero-width bit-fields"
-	      " has changed in GCC %{12.1%}", url);
+  int n = classify_argument (mode, type, classes, bit_offset, state);
+
+  /* More than 2 classes is only possible for a single 256-bit or
+     512-bit vector register: SSE followed by all SSEUP.  This is
+     relied upon by function_arg_advance_64, function_arg_64 and
+     ix86_gimplify_va_arg, which pass unnamed 256-bit and 512-bit
+     vector parameters on stack when classify_argument returns more
+     than 2 classes.  */
+  if (flag_checking && n > 2)
+    {
+      gcc_assert ((n == 4 || n == 8) && classes[0] == X86_64_SSE_CLASS);
+      for (int i = 1; i < n; i++)
+	gcc_assert (classes[i] == X86_64_SSEUP_CLASS);
+    }
+
+  unsigned int pending = state.seen & ~warned;
+  if (!pending || !warn_psabi)
+    return n;
+
+  /* Classify again with the old behavior of every change that has not
+     been diagnosed yet, one change at a time, and diagnose the changes
+     that alter the classification.  */
+  for (unsigned int change = 1; pending; change <<= 1)
+    {
+      if (!(pending & change))
+	continue;
+
+      pending &= ~change;
+
+      enum x86_64_reg_class alt_classes[MAX_CLASSES];
+      classify_state alt_state = { 0, change };
+      bool differs
+	= (classify_argument
+	   (mode, type, alt_classes, bit_offset, alt_state) != n);
+
+      for (int i = 0; !differs && i < n; i++)
+	differs = classes[i] != alt_classes[i];
+
+      if (differs)
+	{
+	  warned |= change;
+	  inform_psabi_change (change);
+	}
     }
   return n;
 }
@@ -3239,10 +3440,11 @@ function_arg_advance_64 (CUMULATIVE_ARGS *cum, machine_mode mode,
 			 const_tree type, HOST_WIDE_INT words, bool named)
 {
   int int_nregs, sse_nregs;
+  enum x86_64_reg_class regclass[MAX_CLASSES];
 
-  /* Unnamed 512 and 256bit vector mode parameters are passed on stack.  */
-  if (!named && (VALID_AVX512F_REG_MODE (mode)
-		 || VALID_AVX256_REG_MODE (mode)))
+  /* Unnamed 512 and 256bit vector parameters are passed on stack.  See
+     function_arg_64.  */
+  if (!named && classify_argument (mode, type, regclass, 0) > 2)
     return 0;
 
   if (!examine_argument (mode, type, false, &int_nregs, &sse_nregs)
@@ -3256,6 +3458,13 @@ function_arg_advance_64 (CUMULATIVE_ARGS *cum, machine_mode mode,
     }
   else
     {
+      /* An argument of empty type takes no space on the stack, even
+	 when classify_argument gives it a register class (e.g. for a
+	 class with an unnamed bit-field).  Don't advance over it,
+	 otherwise ix86_va_start computes a wrong overflow_arg_area.  */
+      if (type && TYPE_EMPTY_P (type))
+	return 0;
+
       int align = ix86_function_arg_boundary (mode, type) / BITS_PER_WORD;
       cum->words = ROUND_UP (cum->words, align);
       cum->words += words;
@@ -3492,32 +3701,14 @@ function_arg_64 (const CUMULATIVE_ARGS *cum, machine_mode mode,
 		       : cum->sse_regno)
 		    : -1);
 
-  switch (mode)
-    {
-    default:
-      break;
-
-    case E_V16HFmode:
-    case E_V16BFmode:
-    case E_V8SFmode:
-    case E_V8SImode:
-    case E_V32QImode:
-    case E_V16HImode:
-    case E_V4DFmode:
-    case E_V4DImode:
-    case E_V32HFmode:
-    case E_V32BFmode:
-    case E_V16SFmode:
-    case E_V16SImode:
-    case E_V64QImode:
-    case E_V32HImode:
-    case E_V8DFmode:
-    case E_V8DImode:
-      /* Unnamed 256 and 512bit vector mode parameters are passed on stack.  */
-      if (!named)
-	return NULL;
-      break;
-    }
+  /* Unnamed 256 and 512bit vector parameters are passed on stack.
+     classify_argument returns more than 2 classes only for SSE followed
+     by all SSEUP, i.e. a single 256-bit or 512-bit vector register.
+     Besides the vector modes, this covers BLKmode aggregates such as a
+     union with such a vector member.  */
+  enum x86_64_reg_class regclass[MAX_CLASSES];
+  if (!named && classify_argument (mode, type, regclass, 0) > 2)
+    return NULL;
 
   const int *parm_regs;
   if (cum->preserve_none_abi)
@@ -5035,34 +5226,15 @@ ix86_gimplify_va_arg (tree valist, tree type, gimple_seq *pre_p,
   rsize = CEIL (size, UNITS_PER_WORD);
 
   nat_mode = type_natural_mode (type, NULL, false);
-  switch (nat_mode)
-    {
-    case E_V16HFmode:
-    case E_V16BFmode:
-    case E_V8SFmode:
-    case E_V8SImode:
-    case E_V32QImode:
-    case E_V16HImode:
-    case E_V4DFmode:
-    case E_V4DImode:
-    case E_V32HFmode:
-    case E_V32BFmode:
-    case E_V16SFmode:
-    case E_V16SImode:
-    case E_V64QImode:
-    case E_V32HImode:
-    case E_V8DFmode:
-    case E_V8DImode:
-      /* Unnamed 256 and 512bit vector mode parameters are passed on stack.  */
-      container = NULL;
-      break;
-
-    default:
-      container = construct_container (nat_mode, TYPE_MODE (type),
-				       type, false, X86_64_REGPARM_MAX,
-				       X86_64_SSE_REGPARM_MAX, intreg, 0);
-      break;
-    }
+  /* Unnamed 256 and 512bit vector parameters are passed on stack.  See
+     function_arg_64.  */
+  enum x86_64_reg_class regclass[MAX_CLASSES];
+  if (classify_argument (nat_mode, type, regclass, 0) > 2)
+    container = NULL;
+  else
+    container = construct_container (nat_mode, TYPE_MODE (type),
+				     type, false, X86_64_REGPARM_MAX,
+				     X86_64_SSE_REGPARM_MAX, intreg, 0);
 
   /* Pull the value out of the saved registers.  */
 
@@ -7847,7 +8019,7 @@ ix86_add_cfa_restore_note (rtx_insn *insn, rtx reg, HOST_WIDE_INT cfa_offset)
 /* Add queued REG_CFA_RESTORE notes if any to INSN.  */
 
 static void
-ix86_add_queued_cfa_restore_notes (rtx insn)
+ix86_add_queued_cfa_restore_notes (rtx_insn *insn)
 {
   rtx last;
   if (!queued_cfa_restores)
@@ -7866,7 +8038,7 @@ ix86_add_queued_cfa_restore_notes (rtx insn)
    zero if %r11 register is live and cannot be freely used and positive
    otherwise.  */
 
-static rtx
+static rtx_insn *
 pro_epilogue_adjust_stack (rtx dest, rtx src, rtx offset,
 			   int style, bool set_cfa)
 {
@@ -8368,7 +8540,7 @@ ix86_adjust_stack_and_probe (HOST_WIDE_INT size,
       for (i = probe_interval; i <= size; i += probe_interval)
 	{
 	  /* Allocate PROBE_INTERVAL bytes.  */
-	  rtx insn
+	  rtx_insn *insn
 	    = pro_epilogue_adjust_stack (stack_pointer_rtx, stack_pointer_rtx,
 					 GEN_INT (-probe_interval), -1,
 					 m->fs.cfa_reg == stack_pointer_rtx);
@@ -8798,46 +8970,85 @@ ix86_find_all_reg_uses (HARD_REG_SET &regset,
     }
 }
 
-/* Return true if the hard register REGNO used for a stack access is
-   defined in a basic block that dominates the block where it is used.  */
+/* Return true if a definition reaching USE uses a register in
+   HARD_STACK_SLOT_ACCESS outside of memory, directly or through the
+   definitions of registers in STACK_SLOT_ACCESS, like "rax = rax + rdi".
+   UD chains are computed on the first call, which sets CHAIN_P.
+   VISITED has the UIDs of insns known not to compute a stack address.  */
 
 static bool
-ix86_access_stack_p (unsigned int regno, basic_block bb,
-		     HARD_REG_SET &set_up_by_prologue,
-		     HARD_REG_SET &prologue_used,
-		     auto_bitmap reg_dominate_bbs_known[],
-		     auto_bitmap reg_dominate_bbs[])
+ix86_access_stack_p (df_ref use,
+		     HARD_REG_SET &stack_slot_access,
+		     HARD_REG_SET &hard_stack_slot_access,
+		     bool &chain_p, bitmap visited)
 {
-  if (bitmap_bit_p (reg_dominate_bbs_known[regno], bb->index))
-    return bitmap_bit_p (reg_dominate_bbs[regno], bb->index);
+  if (!chain_p)
+    {
+      /* df_analyze is safe here.  This is called in prologue expansion
+	 right after df_analyze, so no insn rescan is pending and the
+	 refs which the caller is walking won't change.  */
+      gcc_checking_assert (bitmap_empty_p (&df->insns_to_delete)
+			   && bitmap_empty_p (&df->insns_to_rescan)
+			   && bitmap_empty_p (&df->insns_to_notes_rescan)
+			   && !df->redo_entry_and_exit);
+      chain_p = true;
+      df_set_flags (DF_RD_PRUNE_DEAD_DEFS);
+      df_chain_add_problem (DF_UD_CHAIN);
+      df_analyze ();
+    }
 
-  bitmap_set_bit (reg_dominate_bbs_known[regno], bb->index);
+  auto_vec<df_ref, 16> worklist;
+  worklist.safe_push (use);
 
-  /* Get all BBs which set REGNO and dominate the current BB from all
-     DEFs of REGNO.  */
-  for (df_ref def = DF_REG_DEF_CHAIN (regno);
-       def;
-       def = DF_REF_NEXT_REG (def))
-    if (!DF_REF_IS_ARTIFICIAL (def)
-	&& !DF_REF_FLAGS_IS_SET (def, DF_REF_MAY_CLOBBER)
-	&& !DF_REF_FLAGS_IS_SET (def, DF_REF_MUST_CLOBBER))
-      {
-	basic_block set_bb = DF_REF_BB (def);
-	if (dominated_by_p (CDI_DOMINATORS, bb, set_bb))
-	  {
-	    rtx_insn *insn = DF_REF_INSN (def);
-	    /* Return true if INSN requires stack.  */
-	    if (requires_stack_frame_p (insn, prologue_used,
-					set_up_by_prologue))
-	      {
-		bitmap_set_bit (reg_dominate_bbs[regno], bb->index);
-		return true;
-	      }
-	  }
-      }
+  /* The UIDs of the insns added to VISITED by this walk.  They are
+     fully checked only if false is returned.  */
+  auto_bitmap walked;
 
-  /* When we get here, REGNO used in the current BB doesn't access
-     stack.  */
+  do
+    {
+      use = worklist.pop ();
+
+      /* Check all DEFs of the register which reach USE.  */
+      for (df_link *link = DF_REF_CHAIN (use); link; link = link->next)
+	{
+	  df_ref def = link->ref;
+	  /* There are no clobbers in UD chains since RD doesn't generate
+	     them.  */
+	  if (!DF_REF_IS_ARTIFICIAL (def))
+	    {
+	      rtx_insn *insn = DF_REF_INSN (def);
+	      if (!NONJUMP_INSN_P (insn)
+		  || !bitmap_set_bit (visited, INSN_UID (insn)))
+		continue;
+
+	      bitmap_set_bit (walked, INSN_UID (insn));
+
+	      /* Return true if INSN uses a register in
+		 HARD_STACK_SLOT_ACCESS outside of memory.  Otherwise, check
+		 the registers in STACK_SLOT_ACCESS used outside of memory
+		 by INSN.  */
+	      df_ref insn_use;
+	      FOR_EACH_INSN_USE (insn_use, insn)
+		{
+		  if (DF_REF_REG_MEM_P (insn_use))
+		    continue;
+		  unsigned int regno = DF_REF_REGNO (insn_use);
+		  if (TEST_HARD_REG_BIT (hard_stack_slot_access, regno))
+		    {
+		      /* Remove the insns of this walk from VISITED since
+			 they may not have been fully checked.  */
+		      bitmap_and_compl_into (visited, walked);
+		      return true;
+		    }
+		  if (TEST_HARD_REG_BIT (stack_slot_access, regno))
+		    worklist.safe_push (insn_use);
+		}
+	    }
+	}
+    }
+  while (!worklist.is_empty ());
+
+  /* When we get here, the register used by USE doesn't access stack.  */
   return false;
 }
 
@@ -8976,8 +9187,6 @@ ix86_find_max_used_stack_alignment (unsigned int &stack_alignment,
   /* Registers on HARD_STACK_SLOT_ACCESS always access stack.  */
   HARD_REG_SET hard_stack_slot_access = stack_slot_access;
 
-  calculate_dominance_info (CDI_DOMINATORS);
-
   unsigned int regno;
 
   do
@@ -8990,8 +9199,8 @@ ix86_find_max_used_stack_alignment (unsigned int &stack_alignment,
   hard_reg_set_iterator hrsi;
   stack_access_data data;
 
-  auto_bitmap reg_dominate_bbs_known[FIRST_PSEUDO_REGISTER];
-  auto_bitmap reg_dominate_bbs[FIRST_PSEUDO_REGISTER];
+  bool chain_p = false;
+  auto_bitmap visited;
 
   data.stack_alignment = &stack_alignment;
 
@@ -9004,6 +9213,10 @@ ix86_find_max_used_stack_alignment (unsigned int &stack_alignment,
 	  if (DF_REF_IS_ARTIFICIAL (ref))
 	    continue;
 
+	  /* Only a register used in memory address may access stack.  */
+	  if (!DF_REF_REG_MEM_P (ref))
+	    continue;
+
 	  rtx_insn *insn = DF_REF_INSN (ref);
 
 	  if (!NONJUMP_INSN_P (insn))
@@ -9013,11 +9226,9 @@ ix86_find_max_used_stack_alignment (unsigned int &stack_alignment,
 	     STACK_ALIGNMENT.  */
 	  if (ix86_need_alignment_p (insn, stack_alignment)
 	      && (TEST_HARD_REG_BIT (hard_stack_slot_access, regno)
-		  || ix86_access_stack_p (regno, BLOCK_FOR_INSN (insn),
-					  set_up_by_prologue,
-					  prologue_used,
-					  reg_dominate_bbs_known,
-					  reg_dominate_bbs)))
+		  || ix86_access_stack_p (ref, stack_slot_access,
+					  hard_stack_slot_access,
+					  chain_p, visited)))
 	    {
 	      /* Update stack alignment if REGNO is used for stack
 		 access.  */
@@ -9027,7 +9238,12 @@ ix86_find_max_used_stack_alignment (unsigned int &stack_alignment,
 	}
     }
 
-  free_dominance_info (CDI_DOMINATORS);
+  /* Remove the RD and chain problems added by ix86_access_stack_p.  */
+  if (chain_p)
+    {
+      df_remove_problem (df_rd);
+      df_clear_flags (DF_RD_PRUNE_DEAD_DEFS);
+    }
 }
 
 /* Finalize stack_realign_needed and frame_pointer_needed flags, which
@@ -9100,8 +9316,12 @@ ix86_finalize_stack_frame_flags (void)
       if (cfun->machine->stack_frame_required)
 	{
 	  /* Stack frame is required.  If stack alignment needed is less
-	     than incoming stack boundary, don't realign stack.  */
-	  stack_realign = incoming_stack_boundary < stack_alignment;
+	     than incoming stack boundary, don't realign stack.  Never turn
+	     stack realignment on here: crtl isn't updated, so the next
+	     call, e.g. from the epilogue, would compute a different
+	     STACK_REALIGN from crtl.  */
+	  if (stack_realign)
+	    stack_realign = incoming_stack_boundary < stack_alignment;
 	  if (!stack_realign)
 	    {
 	      crtl->max_used_stack_slot_alignment
@@ -10575,7 +10795,7 @@ ix86_expand_epilogue (int style)
 
 	      pro_epilogue_adjust_stack (stack_pointer_rtx, sa,
 					 const0_rtx, style,
-					 flag_cf_protection);
+					 flag_cf_protection & CF_RETURN);
 	    }
 	  else
 	    {
@@ -10767,7 +10987,7 @@ ix86_expand_epilogue (int style)
       /* In case of return from EH a simple return cannot be used
 	 as a return address will be compared with a shadow stack
 	 return address.  Use indirect jump instead.  */
-      if (style == 2 && flag_cf_protection)
+      if (style == 2 && (flag_cf_protection & CF_RETURN))
 	{
 	  /* Register used in indirect jump must be in word_mode.  But
 	     Pmode may not be the same as word_mode for x32.  */
@@ -15648,13 +15868,13 @@ ix86_avx_u128_mode_needed (rtx_insn *insn, HARD_REG_SET live)
   if (DEBUG_INSN_P (insn))
     return AVX_U128_ANY;
 
-  if (CALL_P (insn))
+  if (auto call = dyn_cast<rtx_call_insn *> (insn))
     {
       rtx link;
 
       /* Needed mode is set to AVX_U128_CLEAN if there are
 	 no 256bit or 512bit modes used in function arguments. */
-      for (link = CALL_INSN_FUNCTION_USAGE (insn);
+      for (link = CALL_INSN_FUNCTION_USAGE (call);
 	   link;
 	   link = XEXP (link, 1))
 	{
@@ -15670,19 +15890,19 @@ ix86_avx_u128_mode_needed (rtx_insn *insn, HARD_REG_SET live)
       /* Needed mode is set to AVX_U128_CLEAN if there are no 256bit
 	 nor 512bit registers used in the function return register.  */
       bool avx_upper_reg_found = false;
-      note_stores (insn, ix86_check_avx_upper_stores,
+      note_stores (call, ix86_check_avx_upper_stores,
 		   &avx_upper_reg_found);
       if (avx_upper_reg_found)
 	return AVX_U128_DIRTY;
 
-      if (vzeroupper_pattern (PATTERN (insn), VOIDmode))
+      if (vzeroupper_pattern (PATTERN (call), VOIDmode))
 	return AVX_U128_ANY;
 
       /* Should be safe to issue a vzeroupper before sibling_call_p.  */
-      if (SIBLING_CALL_P (insn))
+      if (SIBLING_CALL_P (call))
 	return AVX_U128_CLEAN;
 
-      const function_abi &abi = insn_callee_abi (insn);
+      const function_abi &abi = insn_callee_abi (call);
 
       /* IPA-RA conservatively records fixed registers as used by the
 	 callee, e.g. xmm8-xmm15 for ia32, so ignore them.  */
@@ -15832,10 +16052,10 @@ ix86_avx_u128_mode_after (int mode, rtx_insn *insn)
 
   /* We know that state is clean after CALL insn if there are no
      256bit or 512bit registers used in the function return register. */
-  if (CALL_P (insn))
+  if (auto call = dyn_cast<rtx_call_insn *> (insn))
     {
       bool avx_upper_reg_found = false;
-      note_stores (insn, ix86_check_avx_upper_stores, &avx_upper_reg_found);
+      note_stores (call, ix86_check_avx_upper_stores, &avx_upper_reg_found);
 
       if (avx_upper_reg_found)
 	return AVX_U128_DIRTY;
@@ -15843,8 +16063,8 @@ ix86_avx_u128_mode_after (int mode, rtx_insn *insn)
       /* If the function doesn't clobber any sse registers or only clobber
 	 128-bit part, then vzeroupper isn't issued before the function exit,
 	 and the function doesn't change the status.  */
-      const function_abi &abi = insn_callee_abi (insn);
-      if (!(SIBLING_CALL_P (insn)
+      const function_abi &abi = insn_callee_abi (call);
+      if (!(SIBLING_CALL_P (call)
 	    || hard_reg_set_subset_p (reg_class_contents[SSE_REGS],
 				      abi.mode_clobbers (V4DImode))))
 	return mode;
@@ -17526,7 +17746,7 @@ ix86_output_indirect_branch_via_reg (rtx call_op, bool sibcall_p)
     {
       if (thunk_name != NULL)
 	{
-	  if ((REX_INT_REGNO_P (regno) || REX_INT_REGNO_P (regno))
+	  if ((REX_INT_REGNO_P (regno) || REX2_INT_REGNO_P (regno))
 	      && ix86_indirect_branch_cs_prefix)
 	    fprintf (asm_out_file, "\tcs\n");
 	  fprintf (asm_out_file, "\tcall\t");
@@ -20725,7 +20945,7 @@ ix86_veclibabi_aocl (combined_fn fn, tree type_out, tree type_in)
      are used to fill out unused positions in the arrays.  */
   static const int supported_n[][2][3] = {
   /*   Single prec. ,  Double prec.  */
-    { { 16,  0,  0 }, {  2,  4,  8 } }, /* TAN.  */
+    { {  4,  8, 16 }, {  2,  4,  8 } }, /* TAN.  */
     { {  4,  8, 16 }, {  2,  4,  8 } }, /* EXP.  */
     { {  4,  8, 16 }, {  2,  4,  8 } }, /* EXP2.  */
     { {  4,  8, 16 }, {  2,  4,  8 } }, /* LOG.  */
@@ -20734,15 +20954,18 @@ ix86_veclibabi_aocl (combined_fn fn, tree type_out, tree type_in)
     { {  4,  8, 16 }, {  2,  4,  8 } }, /* SIN.  */
     { {  4,  8, 16 }, {  2,  4,  8 } }, /* POW.  */
     { {  4,  8, 16 }, {  2,  4,  8 } }, /* ERF.  */
-    { {  4,  8, 16 }, {  2,  8,  0 } }, /* ATAN.  */
+    { {  4,  8, 16 }, {  2,  4,  8 } }, /* ATAN.  */
     { {  4,  8, 16 }, {  2,  0,  0 } }, /* LOG10.  */
-    { {  4,  0,  0 }, {  2,  0,  0 } }, /* EXP10.  */
+    { {  4,  8, 16 }, {  2,  4,  8 } }, /* EXP10.  */
     { {  4,  0,  0 }, {  2,  0,  0 } }, /* LOG1P.  */
-    { {  4,  8, 16 }, {  8,  0,  0 } }, /* ASIN.  */
-    { {  4, 16,  0 }, {  0,  0,  0 } }, /* ACOS.  */
-    { {  4,  8, 16 }, {  0,  0,  0 } }, /* TANH.  */
+    { {  4,  8, 16 }, {  2,  4,  8 } }, /* ASIN.  */
+    { {  4,  8, 16 }, {  2,  4,  8 } }, /* ACOS.  */
+    { {  4,  8, 16 }, {  2,  4,  8 } }, /* TANH.  */
     { {  4,  0,  0 }, {  0,  0,  0 } }, /* EXPM1.  */
-    { {  4,  8,  0 }, {  0,  0,  0 } }, /* COSH.  */
+    { {  4,  8, 16 }, {  2,  4,  8 } }, /* COSH.  */
+    { {  4,  8, 16 }, {  2,  4,  8 } }, /* ERFC.  */
+    { {  4,  8,  0 }, {  2,  0,  0 } }, /* CBRT.  */
+    { {  0,  0,  0 }, {  2,  4,  8 } }, /* ATAN2.  */
   };
 
   /* We cannot simply index the supported_n array with FN since multiple FNs
@@ -20769,6 +20992,9 @@ ix86_veclibabi_aocl (combined_fn fn, tree type_out, tree type_in)
     CASE_CFN_TANH  : i = 15; break;
     CASE_CFN_EXPM1 : i = 16; break;
     CASE_CFN_COSH  : i = 17; break;
+    CASE_CFN_ERFC  : i = 18; break;
+    CASE_CFN_CBRT  : i = 19; break;
+    CASE_CFN_ATAN2 : i = 20; break;
     default: return NULL_TREE;
     }
 
@@ -20805,6 +21031,8 @@ ix86_veclibabi_aocl (combined_fn fn, tree type_out, tree type_in)
   /* Append the operation name (steal it from the name of a builtin).  */
   tree fndecl = mathfn_built_in (el_mode == DFmode
 				 ? double_type_node : float_type_node, fn);
+  if (!fndecl)
+    return NULL_TREE;
   bname = IDENTIFIER_POINTER (DECL_NAME (fndecl));
   sprintf (name + name_len, "%s", bname + 10);
 
@@ -21632,6 +21860,23 @@ ix86_callee_save_cost (spill_cost_type, unsigned int hard_regno, machine_mode,
       return mem_cost - 2;
     }
   return mem_cost;
+}
+
+/* Implement TARGET_IRA_LOOP_REGION_FLATTEN_COST.  With APX, 25 of the 31
+   allocatable general registers are call-clobbered, so keep a loop with
+   one entry and one exit edge when its calls are more frequent than the
+   moves on its border.  */
+
+static int
+ix86_ira_loop_region_flatten_cost (int call_freq, int border_freq,
+				   int border_edges)
+{
+  if (!TARGET_APX_EGPR || !optimize_function_for_speed_p (cfun))
+    return 0;
+  /* Each further border edge needs its own moves.  */
+  if (border_edges > 2)
+    return 0;
+  return call_freq - border_freq;
 }
 
 /* Return true if a set of DST by the expression SRC should be allowed.
@@ -22899,6 +23144,43 @@ ix86_division_cost (const struct processor_costs *cost,
 			  inner_mode == DFmode ? cost->divsd : cost->divss);
   else
     return cost->divide[MODE_INDEX (mode)];
+}
+
+/* Return a rough cost of the scalar integer TRUNC_DIV_EXPR, TRUNC_MOD_EXPR
+   or EXACT_DIV_EXPR CODE in MODE by the nonzero constant DIVISOR,
+   approximating expand_divmod in expmed.cc.  UNS is true for unsigned
+   operations.  */
+
+static int
+ix86_const_divmod_cost (const struct processor_costs *cost,
+			enum tree_code code, machine_mode mode,
+			tree divisor, bool uns)
+{
+  bool mod_p = code == TRUNC_MOD_EXPR;
+  if (tree_int_cst_sgn (divisor) == 1 && integer_pow2p (divisor))
+    {
+      /* Unsigned or exact division/modulo is a single shift or mask.  */
+      if (uns || code == EXACT_DIV_EXPR)
+	return mod_p ? cost->add : cost->shift_const;
+
+      /* Signed division/modulo adjusts negative dividends first.  */
+      return cost->shift_const + 2 * cost->add + (mod_p ? cost->add : 0);
+    }
+
+  int mult = ix86_multiplication_cost (cost, mode);
+
+  /* Exact division multiplies by the modular inverse.  */
+  if (code == EXACT_DIV_EXPR)
+    return mult;
+
+  /* Truncating division uses high-part multiply, shift and add.  */
+  int c = mult + cost->shift_const + cost->add;
+
+  /* Modulo computes X - (X / D) * D.  */
+  if (mod_p)
+    c += mult + cost->add;
+
+  return c;
 }
 
 /* Return cost of shift in MODE.
@@ -24992,6 +25274,10 @@ x86_function_profiler (FILE *file, int labelno ATTRIBUTE_UNUSED)
 	sname = fentry_section;
 
       fprintf (file, "\t.section %s, \"a\",@progbits\n", sname);
+      /* Align the entries to their size: the linker only uses packed
+	 relative relocations (RELR) for them in position independent
+	 output if they are aligned.  */
+      ASM_OUTPUT_ALIGN (file, TARGET_64BIT ? 3 : 2);
       fprintf (file, "\t.%s 1b\n", TARGET_64BIT ? "quad" : "long");
       fprintf (file, "\t.previous\n");
     }
@@ -25017,9 +25303,10 @@ ix86_min_insn_size (rtx_insn *insn)
 
   /* Important case - calls are always 5 bytes.
      It is common to have many calls in the row.  */
-  if (CALL_P (insn)
-      && symbolic_reference_mentioned_p (PATTERN (insn))
-      && !SIBLING_CALL_P (insn))
+  auto call = dyn_cast<rtx_call_insn *> (insn);
+  if (call
+      && symbolic_reference_mentioned_p (PATTERN (call))
+      && !SIBLING_CALL_P (call))
     return 5;
   len = get_attr_length (insn);
   if (len <= 1)
@@ -26178,7 +26465,7 @@ ix86_stack_protect_guard (void)
   if (TARGET_SSP_TLS_GUARD)
     {
       tree type_node = lang_hooks.types.type_for_mode (ptr_mode, 1);
-      int qual = ENCODE_QUAL_ADDR_SPACE (ix86_stack_protector_guard_reg);
+      qualifier_set qual {TYPE_UNQUALIFIED, ix86_stack_protector_guard_reg};
       tree type = build_qualified_type (type_node, qual);
       tree t;
 
@@ -27028,15 +27315,30 @@ ix86_vector_costs::add_stmt_cost (int count, vect_cost_for_stmt kind,
 	    stmt_cost = ix86_cost->add;
 	  break;
 	case TRUNC_DIV_EXPR:
+	case TRUNC_MOD_EXPR:
+	case EXACT_DIV_EXPR:
+	  {
+	    tree op2 = gimple_assign_rhs2 (stmt_info->stmt);
+	    if (kind == scalar_stmt
+		&& SCALAR_INT_MODE_P (mode)
+		&& GET_MODE_SIZE (mode) <= UNITS_PER_WORD
+		&& TREE_CODE (op2) == INTEGER_CST
+		&& !integer_zerop (op2))
+	      {
+		stmt_cost = ix86_const_divmod_cost
+			      (ix86_cost, subcode, mode, op2,
+			       TYPE_UNSIGNED (TREE_TYPE (op2)));
+		break;
+	      }
+	  }
+	  /* FALLTHRU */
 	case CEIL_DIV_EXPR:
 	case FLOOR_DIV_EXPR:
 	case ROUND_DIV_EXPR:
-	case TRUNC_MOD_EXPR:
 	case CEIL_MOD_EXPR:
 	case FLOOR_MOD_EXPR:
 	case RDIV_EXPR:
 	case ROUND_MOD_EXPR:
-	case EXACT_DIV_EXPR:
 	  stmt_cost = ix86_division_cost (ix86_cost, mode);
 	  break;
 
@@ -27380,8 +27682,8 @@ ix86_vector_costs::add_stmt_cost (int count, vect_cost_for_stmt kind,
 			/* vpdpbssd.  */
 			native_vnni_p
 			  = (GET_MODE_SIZE (mode) == 64
-			     ? TARGET_AVX10_2
-			     : (TARGET_AVXVNNIINT8 || TARGET_AVX10_2));
+			     ? TARGET_AVX10V1AUX
+			     : (TARGET_AVXVNNIINT8 || TARGET_AVX10V1AUX));
 		    }
 		  m_num_reduc[X86_REDUC_DOT_PROD] += count * scale;
 
@@ -29456,6 +29758,9 @@ ix86_libgcc_floating_mode_supported_p
 #undef TARGET_CALLEE_SAVE_COST
 #define TARGET_CALLEE_SAVE_COST ix86_callee_save_cost
 
+#undef TARGET_IRA_LOOP_REGION_FLATTEN_COST
+#define TARGET_IRA_LOOP_REGION_FLATTEN_COST ix86_ira_loop_region_flatten_cost
+
 #undef TARGET_VECTORIZE_BUILTIN_VECTORIZATION_COST
 #define TARGET_VECTORIZE_BUILTIN_VECTORIZATION_COST \
   ix86_builtin_vectorization_cost
@@ -29750,6 +30055,87 @@ ix86_libm_function_max_error (unsigned cfn, machine_mode mode,
 #undef TARGET_LIBM_FUNCTION_MAX_ERROR
 #define TARGET_LIBM_FUNCTION_MAX_ERROR ix86_libm_function_max_error
 
+/* Implement TARGET_UNSPEC_MAY_TRAP_P.  */
+
+static int
+ix86_unspec_may_trap_p (const_rtx x, unsigned flags)
+{
+  bool may_trap_mode_p = false;
+
+  if (flag_trapping_math)
+    {
+      subrtx_iterator::array_type array;
+      FOR_EACH_SUBRTX (iter, array, x, NONCONST)
+	{
+	  machine_mode mode = GET_MODE (*iter);
+	  if ((GET_MODE_CLASS (mode) == MODE_FLOAT
+	       || GET_MODE_CLASS (mode) == MODE_VECTOR_FLOAT)
+	      && GET_MODE_INNER (mode) != BFmode)
+	    {
+	      may_trap_mode_p = true;
+	      break;
+	    }
+	}
+    }
+
+  if (may_trap_mode_p)
+    switch (XINT (x, 1))
+      {
+      /* Data movement and shuffles: SDM "SIMD Floating-Point Exceptions:
+	 None".  */
+      case UNSPEC_BLENDV:
+      case UNSPEC_INSERTPS:
+      case UNSPEC_VPERMIL:
+      case UNSPEC_VPERMIL2:
+      case UNSPEC_VPERMIL2F128:
+      case UNSPEC_VPERMT2:
+      case UNSPEC_VPERMVAR:
+      case UNSPEC_VTERNLOG:
+      case UNSPEC_CAST:
+      /* Masked, non-temporal, compress/expand and gather/scatter moves.  */
+      case UNSPEC_MASKLOAD:
+      case UNSPEC_MASKMOV:
+      case UNSPEC_MOVNT:
+      case UNSPEC_MOVCC_MASK:
+      case UNSPEC_COMPRESS:
+      case UNSPEC_COMPRESS_STORE:
+      case UNSPEC_EXPAND:
+      case UNSPEC_GATHER:
+      case UNSPEC_SCATTER:
+      /* Tests and classification.  */
+      case UNSPEC_MOVMSK:
+      case UNSPEC_PTEST:
+      case UNSPEC_VTESTP:
+      case UNSPEC_FPCLASS:
+      case UNSPEC_FXAM:
+      /* Approximations.  */
+      case UNSPEC_RCP:
+      case UNSPEC_RSQRT:
+      case UNSPEC_RCP14:
+      case UNSPEC_RSQRT14:
+      /* Dot products and tile converts that do not consult or update
+	 MXCSR.  */
+      case UNSPEC_VDPBF16PS:
+      case UNSPEC_VDPPHPS:
+      case UNSPEC_TCVTROWD2PS:
+      case UNSPEC_TCVTROWPS2FP16H:
+      case UNSPEC_TCVTROWPS2FP16L:
+	/* These never raise floating-point exceptions themselves.  Leave
+	   the switch so that default_unspec_may_trap_p still analyzes
+	   their operands.  */
+	break;
+      default:
+	/* Any other UNSPEC operating on non-BF16 floating-point data is
+	   assumed to update MXCSR.  */
+	return 1;
+      }
+
+  return default_unspec_may_trap_p (x, flags);
+}
+
+#undef TARGET_UNSPEC_MAY_TRAP_P
+#define TARGET_UNSPEC_MAY_TRAP_P ix86_unspec_may_trap_p
+
 #if TARGET_MACHO
 static bool
 ix86_cannot_copy_insn_p (rtx_insn *insn)
@@ -29872,8 +30258,8 @@ ix86_components_for_bb (basic_block bb)
   function_abi_aggregator callee_abis;
   rtx_insn *insn;
   FOR_BB_INSNS (bb, insn)
-    if (CALL_P (insn))
-      callee_abis.note_callee_abi (insn_callee_abi (insn));
+    if (auto call = dyn_cast<rtx_call_insn *> (insn))
+      callee_abis.note_callee_abi (insn_callee_abi (call));
   HARD_REG_SET extra_caller_saves = callee_abis.caller_save_regs (*crtl->abi);
 
   /* GPRs are used in a bb if they are in the IN, GEN, or KILL sets.  */

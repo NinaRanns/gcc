@@ -328,6 +328,10 @@ typedef struct vn_tables_s
   vn_nary_op_table_type *nary;
   vn_phi_table_type *phis;
   vn_reference_table_type *references;
+  /* Expressions inserted by vn_nary_build_or_lookup_1, keyed on the
+     operands of the inserted statement rather than their value numbers.
+     This is not unwound on iteration.  Only allocated when iterating.  */
+  vn_nary_op_table_type *inserted_exprs;
 } *vn_tables_t;
 
 
@@ -932,6 +936,8 @@ vn_reference_eq (const_vn_reference_t const vr1, const_vn_reference_t const vr2,
 		      || ! TYPE_SIZE (vro2->type)
 		      || ! operand_equal_p (TYPE_SIZE (vro1->type),
 					    TYPE_SIZE (vro2->type))))
+	      || vro1->clique != vro2->clique
+	      || vro1->base != vro2->base
 	      || (get_deref_alias_set (vro1->opcode == MEM_REF
 				       ? TREE_TYPE (vro1->op0)
 				       : TREE_TYPE (vro1->op2))
@@ -1935,13 +1941,13 @@ struct vn_walk_cb_data
 {
   vn_walk_cb_data (vn_reference_t vr_, tree orig_ref_, tree *last_vuse_ptr_,
 		   vn_lookup_kind vn_walk_kind_, bool tbaa_p_, tree mask_,
-		   bool redundant_store_removal_p_)
+		   gimple *redundant_store_)
     : vr (vr_), last_vuse_ptr (last_vuse_ptr_), last_vuse (NULL_TREE),
       mask (mask_), masked_result (NULL_TREE), same_val (NULL_TREE),
       vn_walk_kind (vn_walk_kind_),
-      tbaa_p (tbaa_p_), redundant_store_removal_p (redundant_store_removal_p_),
+      tbaa_p (tbaa_p_), redundant_store (redundant_store_),
       saved_operands (vNULL), first_range (), first_set (-2),
-      first_base_set (-2)
+      first_base_set (-2), using_dummy_vr (false)
   {
     if (!last_vuse_ptr)
       last_vuse_ptr = &last_vuse;
@@ -1988,7 +1994,7 @@ struct vn_walk_cb_data
       }
   }
   ~vn_walk_cb_data ();
-  void *finish (alias_set_type, alias_set_type, tree);
+  void *finish (alias_set_type, alias_set_type, tree, bool insert = true);
   void *push_partial_def (pd_data pd,
 			  alias_set_type, alias_set_type, HOST_WIDE_INT,
 			  HOST_WIDE_INT);
@@ -2002,7 +2008,7 @@ struct vn_walk_cb_data
   tree same_val;
   vn_lookup_kind vn_walk_kind;
   bool tbaa_p;
-  bool redundant_store_removal_p;
+  gimple *redundant_store;
   vec<vn_reference_op_s> saved_operands;
 
   /* The VDEFs of partial defs we come along.  */
@@ -2014,6 +2020,9 @@ struct vn_walk_cb_data
   default_splay_tree<pd_range *> known_ranges;
   obstack ranges_obstack;
   static constexpr HOST_WIDE_INT bufsize = 64;
+
+  bool using_dummy_vr;
+  vn_reference_s dummy_vr;
 };
 
 vn_walk_cb_data::~vn_walk_cb_data ()
@@ -2024,7 +2033,8 @@ vn_walk_cb_data::~vn_walk_cb_data ()
 }
 
 void *
-vn_walk_cb_data::finish (alias_set_type set, alias_set_type base_set, tree val)
+vn_walk_cb_data::finish (alias_set_type set, alias_set_type base_set, tree val,
+			 bool insert)
 {
   if (first_set != -2)
     {
@@ -2038,6 +2048,13 @@ vn_walk_cb_data::finish (alias_set_type set, alias_set_type base_set, tree val)
     }
   if (same_val && !operand_equal_p (val, same_val))
     return (void *) -1;
+  if (!insert || same_val)
+    {
+      memset (&dummy_vr, 0, sizeof (vn_reference_s));
+      dummy_vr.result = val;
+      using_dummy_vr = true;
+      return &dummy_vr;
+    }
   vec<vn_reference_op_s> &operands
     = saved_operands.exists () ? saved_operands : vr->operands;
   return vn_reference_lookup_or_insert_for_pieces (last_vuse, set, base_set,
@@ -2401,9 +2418,7 @@ vn_walk_cb_data::push_partial_def (pd_data pd,
       if (dump_file && (dump_flags & TDF_DETAILS))
 	fprintf (dump_file,
 		 "Successfully combined %u partial definitions\n", ndefs);
-      /* We are using the alias-set of the first store we encounter which
-	 should be appropriate here.  */
-      return finish (first_set, first_base_set, val);
+      return finish (-2, -2, val, false);
     }
   else
     {
@@ -2521,6 +2536,44 @@ vn_reference_lookup_or_insert_for_pieces (tree vuse,
 				     type, operands.copy (), value, value_id);
 }
 
+/* Return true if RES_OP is a CONSTRUCTOR in GENERIC form.  ???  We're
+   arriving here with SCCVNs view, decomposed CONSTRUCTOR and GIMPLEs /
+   match-and-simplifies, CONSTRUCTOR as GENERIC tree.  */
+
+static bool
+match_op_generic_constructor_p (gimple_match_op *res_op)
+{
+  return (res_op->code == CONSTRUCTOR
+	  && TREE_CODE (res_op->ops[0]) == CONSTRUCTOR);
+}
+
+/* Return the number of operands for a vn_nary ops structure from RES_OP.  */
+
+static unsigned int
+vn_nary_length_from_match_op (gimple_match_op *res_op)
+{
+  if (match_op_generic_constructor_p (res_op))
+    return CONSTRUCTOR_NELTS (res_op->ops[0]);
+  return res_op->num_ops;
+}
+
+/* Initialize VNO from RES_OP.  The operands are taken as-is, they are
+   not valueized.  */
+
+static void
+init_vn_nary_op_from_match_op (vn_nary_op_t vno, gimple_match_op *res_op)
+{
+  vno->opcode = (tree_code) res_op->code;
+  vno->length = vn_nary_length_from_match_op (res_op);
+  vno->type = res_op->type;
+  if (match_op_generic_constructor_p (res_op))
+    for (unsigned i = 0; i < vno->length; ++i)
+      vno->op[i] = CONSTRUCTOR_ELT (res_op->ops[0], i)->value;
+  else
+    memcpy (&vno->op[0], res_op->ops, sizeof (tree) * vno->length);
+  vno->predicated_values = 0;
+}
+
 /* Return a value-number for RCODE OPS... either by looking up an existing
    value-number for the possibly simplified result or by inserting the
    operation if INSERT is true.  If SIMPLIFY is false, return a value
@@ -2559,6 +2612,7 @@ vn_nary_build_or_lookup_1 (gimple_match_op *res_op, bool insert,
       mprts_hook = NULL;
     }
   gimple *new_stmt = NULL;
+  bool reused = false;
   if (res
       && gimple_simplified_result_is_gimple_val (res_op))
     {
@@ -2580,12 +2634,47 @@ vn_nary_build_or_lookup_1 (gimple_match_op *res_op, bool insert,
 	  && res_op->code.is_tree_code ()
 	  && (tree_code) res_op->code != ADDR_EXPR)
 	{
-	  gimple_seq stmts = NULL;
-	  result = maybe_push_res_to_seq (res_op, &stmts);
-	  if (result)
+	  /* When iterating, re-use the SSA name we created for the same
+	     expression in a previous iteration instead of creating a new
+	     one each time.  */
+	  vn_nary_op_t vno1 = NULL;
+	  vn_nary_op_s **slot = NULL;
+	  if (valid_info->inserted_exprs)
 	    {
-	      gcc_assert (gimple_seq_singleton_p (stmts));
-	      new_stmt = gimple_seq_first_stmt (stmts);
+	      vno1 = XALLOCAVAR (struct vn_nary_op_s,
+				 sizeof_vn_nary_op
+				   (vn_nary_length_from_match_op (res_op)));
+	      init_vn_nary_op_from_match_op (vno1, res_op);
+	      vno1->hashcode = vn_nary_op_compute_hash (vno1);
+	      slot = valid_info->inserted_exprs->find_slot_with_hash
+		       (vno1, vno1->hashcode, NO_INSERT);
+	    }
+	  if (slot)
+	    {
+	      result = (*slot)->u.result;
+	      new_stmt = gimple_seq_first_stmt (VN_INFO (result)->expr);
+	      reused = true;
+	    }
+	  else
+	    {
+	      gimple_seq stmts = NULL;
+	      result = maybe_push_res_to_seq (res_op, &stmts);
+	      if (result)
+		{
+		  gcc_assert (gimple_seq_singleton_p (stmts));
+		  new_stmt = gimple_seq_first_stmt (stmts);
+		  if (vno1)
+		    {
+		      slot = valid_info->inserted_exprs->find_slot_with_hash
+			       (vno1, vno1->hashcode, INSERT);
+		      vn_nary_op_t entry
+			= alloc_vn_nary_op_noinit (vno1->length,
+						   &vn_tables_insert_obstack);
+		      memcpy (entry, vno1, sizeof_vn_nary_op (vno1->length));
+		      entry->u.result = result;
+		      *slot = entry;
+		    }
+		}
 	    }
 	}
       else
@@ -2596,14 +2685,17 @@ vn_nary_build_or_lookup_1 (gimple_match_op *res_op, bool insert,
     {
       /* The expression is not yet available, value-number lhs to
 	 the new SSA_NAME we created.  */
-      /* Initialize value-number information properly.  */
-      vn_ssa_aux_t result_info = VN_INFO (result);
-      result_info->valnum = result;
-      result_info->value_id = get_next_value_id ();
-      result_info->visited = 1;
-      gimple_seq_add_stmt_without_update (&VN_INFO (result)->expr,
-					  new_stmt);
-      result_info->needs_insertion = true;
+      if (!reused)
+	{
+	  /* Initialize value-number information properly.  */
+	  vn_ssa_aux_t result_info = VN_INFO (result);
+	  result_info->valnum = result;
+	  result_info->value_id = get_next_value_id ();
+	  result_info->visited = 1;
+	  gimple_seq_add_stmt_without_update (&VN_INFO (result)->expr,
+					      new_stmt);
+	  result_info->needs_insertion = true;
+	}
       /* ???  PRE phi-translation inserts NARYs without corresponding
          SSA name result.  Re-use those but set their result according
 	 to the stmt we just built.  */
@@ -2614,31 +2706,17 @@ vn_nary_build_or_lookup_1 (gimple_match_op *res_op, bool insert,
 	  gcc_assert (! nary->predicated_values && nary->u.result == NULL_TREE);
 	  nary->u.result = gimple_assign_lhs (new_stmt);
 	}
-      /* As all "inserted" statements are singleton SCCs, insert
-	 to the valid table.  This is strictly needed to
-	 avoid re-generating new value SSA_NAMEs for the same
-	 expression during SCC iteration over and over (the
-	 optimistic table gets cleared after each iteration).
-	 We do not need to insert into the optimistic table, as
-	 lookups there will fall back to the valid table.  */
       else
 	{
-	  unsigned int length = vn_nary_length_from_stmt (new_stmt);
-	  vn_nary_op_t vno1
-	    = alloc_vn_nary_op_noinit (length, &vn_tables_insert_obstack);
-	  vno1->value_id = result_info->value_id;
-	  vno1->length = length;
-	  vno1->predicated_values = 0;
-	  vno1->u.result = result;
-	  init_vn_nary_op_from_stmt (vno1, as_a <gassign *> (new_stmt));
-	  vn_nary_op_insert_into (vno1, valid_info->nary);
-	  /* Also do not link it into the undo chain.  */
-	  last_inserted_nary = vno1->next;
-	  vno1->next = (vn_nary_op_t)(void *)-1;
+	  /* Record the expression in the hashtable.  The entry is keyed
+	     on the current, possibly optimistic, value numbers of the
+	     operands, so unlike the inserted_exprs entry it has to be
+	     unwound on iteration like any other entry.  */
+	  vn_nary_op_insert_stmt (new_stmt, result);
 	}
       if (dump_file && (dump_flags & TDF_DETAILS))
 	{
-	  fprintf (dump_file, "Inserting name ");
+	  fprintf (dump_file, reused ? "Re-using name " : "Inserting name ");
 	  print_generic_expr (dump_file, result);
 	  fprintf (dump_file, " for expression ");
 	  print_gimple_expr (dump_file, new_stmt, 0, TDF_SLIM);
@@ -2798,6 +2876,15 @@ vn_reference_lookup_3 (ao_ref *ref, tree vuse, void *data_,
   bool lhs_ref_ok = false;
   poly_int64 copy_size;
 
+  /* If def_stmt is the redundant store itself, we can ignore it:
+     we can only reach it via a backedge, and if we eliminate it, it no longer
+     executes on any iteration.  */
+  if (def_stmt == data->redundant_store)
+    {
+      *disambiguate_only = TR_DISAMBIGUATE;
+      return NULL;
+    }
+
   /* First try to disambiguate after value-replacing in the definitions LHS.  */
   if (is_gimple_assign (def_stmt))
     {
@@ -2830,7 +2917,7 @@ vn_reference_lookup_3 (ao_ref *ref, tree vuse, void *data_,
 	 Avoid this for obvious must aliases to save compile-time though.
 	 We also may not do this when the query is used for redundant
 	 store removal.  */
-      if (!data->redundant_store_removal_p
+      if (!data->redundant_store
 	  && gimple_clobber_p (def_stmt)
 	  && !operand_equal_p (ao_ref_base (&lhs_ref), base, OEP_ADDRESS_OF))
 	{
@@ -2874,6 +2961,7 @@ vn_reference_lookup_3 (ao_ref *ref, tree vuse, void *data_,
 	      || TREE_CODE (gimple_assign_rhs1 (def_stmt)) == CONSTRUCTOR)
 	  && (ref->ref || data->orig_ref.ref)
 	  && !data->mask
+	  && !data->redundant_store
 	  && data->partial_defs.is_empty ()
 	  && multiple_p (get_object_alignment
 			   (ref->ref ? ref->ref : data->orig_ref.ref),
@@ -4185,7 +4273,7 @@ vn_reference_lookup_pieces (tree vuse, alias_set_type set,
       ao_ref r;
       unsigned limit = param_sccvn_max_alias_queries_per_access;
       vn_walk_cb_data data (&vr1, NULL_TREE, NULL, kind, true, NULL_TREE,
-			    false);
+			    NULL);
       vec<vn_reference_op_s> ops_for_ref;
       if (!valueized_p)
 	ops_for_ref = vr1.operands;
@@ -4219,6 +4307,12 @@ vn_reference_lookup_pieces (tree vuse, alias_set_type set,
 	{
 	  *vnresult = NULL;
 	  return NULL_TREE;
+	}
+      if (data.using_dummy_vr)
+	{
+	  tree val = (*vnresult)->result;
+	  *vnresult = NULL;
+	  return val;
 	}
     }
 
@@ -4280,7 +4374,7 @@ tree
 vn_reference_lookup (tree op, tree vuse, vn_lookup_kind kind,
 		     vn_reference_t *vnresult, bool tbaa_p,
 		     tree *last_vuse_ptr, tree mask,
-		     bool redundant_store_removal_p)
+		     gimple *redundant_store)
 {
   vec<vn_reference_op_s> operands;
   struct vn_reference_s vr1;
@@ -4348,7 +4442,7 @@ vn_reference_lookup (tree op, tree vuse, vn_lookup_kind kind,
 	}
       vn_walk_cb_data data (&vr1, r.ref ? NULL_TREE : op,
 			    last_vuse_ptr, kind, tbaa_p, mask,
-			    redundant_store_removal_p);
+			    redundant_store);
 
       wvnresult
 	= ((vn_reference_t)
@@ -4363,6 +4457,8 @@ vn_reference_lookup (tree op, tree vuse, vn_lookup_kind kind,
 	      && (!wvnresult->result
 		  || !operand_equal_p (wvnresult->result, data.same_val)))
 	    return NULL_TREE;
+	  if (data.using_dummy_vr)
+	    return wvnresult->result;
 	  if (vnresult)
 	    *vnresult = wvnresult;
 	  return wvnresult->result;
@@ -5649,17 +5745,34 @@ valueized_wider_op (tree wide_type, tree op, bool allow_truncate)
   return NULL_TREE;
 }
 
-/* Return true if RESULT, the result of a value-number lookup, may be
-   used at the statement being visited.  A result of wrapping type can
-   be inserted for code hoisting without introducing undefined
-   overflow; anything else has to be available.  See PR86554.  */
+/* Return a value-number for RES_OP whose first operand is VAL, the
+   result of a value-number lookup, or NULL_TREE if VAL may not be used
+   at the statement being visited.  When VAL has a leader available in
+   the current block simplify using that, otherwise VAL is a leader
+   that does not dominate the statement being visited and using SSA
+   name info such as range information of it is not valid.  We can
+   still insert the unsimplified expression if VAL is of wrapping type
+   since that can be inserted for code hoisting without introducing
+   undefined overflow, see PR86554.  See PR128884.  */
 
-static bool
-vn_nary_result_avail_or_insertable_p (tree result)
+static tree
+vn_nary_build_or_lookup_avail (gimple_match_op *res_op, tree val)
 {
-  return (TYPE_OVERFLOW_WRAPS (TREE_TYPE (result))
-	  || (rpo_avail && vn_context_bb
-	      && rpo_avail->eliminate_avail (vn_context_bb, result)));
+  tree leader = val;
+  if (TREE_CODE (val) == SSA_NAME)
+    leader = (rpo_avail && vn_context_bb
+	      ? rpo_avail->eliminate_avail (vn_context_bb, val) : NULL_TREE);
+  if (leader)
+    {
+      res_op->ops[0] = leader;
+      return vn_nary_build_or_lookup (res_op);
+    }
+  if (TYPE_OVERFLOW_WRAPS (TREE_TYPE (val)))
+    {
+      res_op->ops[0] = val;
+      return vn_nary_build_or_lookup_1 (res_op, true, false);
+    }
+  return NULL_TREE;
 }
 
 /* If OP is an SSA name defined by a conversion from an integral type,
@@ -5735,8 +5848,7 @@ visit_nary_op (tree lhs, gassign *stmt)
 		{
 		  ops[0] = vn_nary_op_lookup_pieces
 		      (2, gimple_assign_rhs_code (def), type, ops, NULL);
-		  /* We have wider operation available.  */
-		  if (ops[0] && vn_nary_result_avail_or_insertable_p (ops[0]))
+		  if (ops[0])
 		    {
 		      unsigned lhs_prec = TYPE_PRECISION (type);
 		      unsigned rhs_prec = TYPE_PRECISION (TREE_TYPE (rhs1));
@@ -5744,16 +5856,15 @@ visit_nary_op (tree lhs, gassign *stmt)
 			  || (INTEGRAL_TYPE_P (TREE_TYPE (rhs1))
 			      && TYPE_OVERFLOW_UNDEFINED (TREE_TYPE (rhs1))))
 			{
-			  gimple_match_op match_op (gimple_match_cond::UNCOND,
-						    NOP_EXPR, type, ops[0]);
-			  result = vn_nary_build_or_lookup (&match_op);
-			  if (result)
-			    {
-			      bool changed = set_ssa_val_to (lhs, result);
-			      if (TREE_CODE (result) == SSA_NAME)
-				vn_nary_op_insert_stmt (stmt, result);
-			      return changed;
-			    }
+			  /* The wider operation computes the same value.
+			     Use it if it is available or can be inserted
+			     for code hoisting, see PR86554.  */
+			  if (TREE_CODE (ops[0]) != SSA_NAME
+			      || TYPE_OVERFLOW_WRAPS (type)
+			      || (rpo_avail && vn_context_bb
+				  && rpo_avail->eliminate_avail (vn_context_bb,
+								 ops[0])))
+			    result = ops[0];
 			}
 		      else
 			{
@@ -5763,14 +5874,15 @@ visit_nary_op (tree lhs, gassign *stmt)
 						    BIT_AND_EXPR,
 						    TREE_TYPE (lhs),
 						    ops[0], mask);
-			  result = vn_nary_build_or_lookup (&match_op);
-			  if (result)
-			    {
-			      bool changed = set_ssa_val_to (lhs, result);
-			      if (TREE_CODE (result) == SSA_NAME)
-				vn_nary_op_insert_stmt (stmt, result);
-			      return changed;
-			    }
+			  result = vn_nary_build_or_lookup_avail (&match_op,
+								  ops[0]);
+			}
+		      if (result)
+			{
+			  bool changed = set_ssa_val_to (lhs, result);
+			  if (TREE_CODE (result) == SSA_NAME)
+			    vn_nary_op_insert_stmt (stmt, result);
+			  return changed;
 			}
 		    }
 		}
@@ -5828,18 +5940,18 @@ visit_nary_op (tree lhs, gassign *stmt)
 	const tree narrow_val
 	  = vn_nary_op_lookup_pieces (2, code, ntype, ops, NULL);
 	/* We have a narrower or sign-changed operation available.  */
-	if (narrow_val && vn_nary_result_avail_or_insertable_p (narrow_val))
+	if (narrow_val)
 	  {
 	    gimple_match_op match_op (gimple_match_cond::UNCOND,
 				      NOP_EXPR, type, narrow_val);
-	    result = vn_nary_build_or_lookup (&match_op);
+	    result = vn_nary_build_or_lookup_avail (&match_op, narrow_val);
 	    if (result)
-	      {
-		const bool changed = set_ssa_val_to (lhs, result);
-		if (TREE_CODE (result) == SSA_NAME)
-		  vn_nary_op_insert_stmt (stmt, result);
-		return changed;
-	      }
+	      /* Do not insert (stmt, result) into the VN tables: result is
+		 derived from narrow_val which is only valid where narrow_val
+		 is available (and may have undefined overflow).  Inserting
+		 stmt globally would leak narrow_val to blocks not dominated
+		 by it and allow PRE to hoist narrow_val across guards.  */
+	      return set_ssa_val_to (lhs, result);
 	  }
       }
       break;
@@ -5925,24 +6037,48 @@ visit_nary_op (tree lhs, gassign *stmt)
 	}
       break;
     case TRUNC_DIV_EXPR:
-      if (TYPE_UNSIGNED (type))
+      /* (-a) / b == -(a / b) does not hold for INT_MIN.  */
+      if (!ANY_INTEGRAL_TYPE_P (type)
+	  || !TYPE_OVERFLOW_UNDEFINED (type))
 	break;
       /* Fallthru.  */
     case RDIV_EXPR:
     case MULT_EXPR:
       /* Match up ([-]a){/,*}([-])b with v=a{/,*}b, replacing it with -v.  */
-      if (! HONOR_SIGN_DEPENDENT_ROUNDING (type))
+      if (! HONOR_SIGN_DEPENDENT_ROUNDING (type)
+	  && (! COMPLEX_FLOAT_TYPE_P (type)
+	      || ! HONOR_SIGNED_ZEROS (type)))
 	{
 	  tree rhs[2];
 	  rhs[0] = rhs1;
 	  rhs[1] = gimple_assign_rhs2 (stmt);
+	  /* With undefined overflow the identity relies on -rhs[i] not
+	     overflowing, which is only known where the negation is
+	     executed.  */
+	  const bool overflow_undef_p = (ANY_INTEGRAL_TYPE_P (type)
+					 && !TYPE_OVERFLOW_WRAPS (type));
 	  for (unsigned i = 0; i <= 1; ++i)
 	    {
 	      unsigned j = i == 0 ? 1 : 0;
 	      tree ops[2];
-	      gimple_match_op match_op (gimple_match_cond::UNCOND,
-					NEGATE_EXPR, type, rhs[i]);
-	      ops[i] = vn_nary_build_or_lookup_1 (&match_op, false, true);
+	      if (!overflow_undef_p)
+		{
+		  gimple_match_op match_op (gimple_match_cond::UNCOND,
+					    NEGATE_EXPR, type, rhs[i]);
+		  ops[i] = vn_nary_build_or_lookup_1 (&match_op, false, true);
+		}
+	      else
+		{
+		  /* Do not simplify as if -rhs[i] were in the IL, instead
+		     see if such an operation is available.  */
+		  ops[i] = vn_nary_op_lookup_pieces (1, NEGATE_EXPR, type,
+						     &rhs[i], NULL);
+		  if (ops[i]
+		      && !(rpo_avail && vn_context_bb
+			   && rpo_avail->eliminate_avail (vn_context_bb,
+							  ops[i])))
+		    ops[i] = NULL_TREE;
+		}
 	      ops[j] = rhs[j];
 	      if (ops[i]
 		  && (ops[0] = vn_nary_op_lookup_pieces (2, code,
@@ -5954,7 +6090,12 @@ visit_nary_op (tree lhs, gassign *stmt)
 		  if (result)
 		    {
 		      bool changed = set_ssa_val_to (lhs, result);
-		      if (TREE_CODE (result) == SSA_NAME)
+		      /* When the equivalence is only valid where the
+			 negation ops[i] is executed do not record it for
+			 the expression of stmt, that would make it
+			 available to computations not dominated by
+			 ops[i].  */
+		      if (!overflow_undef_p && TREE_CODE (result) == SSA_NAME)
 			vn_nary_op_insert_stmt (stmt, result);
 		      return changed;
 		    }
@@ -6858,6 +6999,7 @@ allocate_vn_table (vn_tables_t table, unsigned size)
   table->phis = new vn_phi_table_type (size);
   table->nary = new vn_nary_op_table_type (size);
   table->references = new vn_reference_table_type (size);
+  table->inserted_exprs = NULL;
 }
 
 /* Free a value number table.  */
@@ -6876,6 +7018,8 @@ free_vn_table (vn_tables_t table)
   table->nary = NULL;
   delete table->references;
   table->references = NULL;
+  delete table->inserted_exprs;
+  table->inserted_exprs = NULL;
 }
 
 /* Set *ID according to RESULT.  */
@@ -7004,11 +7148,18 @@ vn_nary_may_trap (vn_nary_op_t nary)
   bool handled, ret;
   unsigned i;
 
+  if (nary->opcode == COND_EXPR || nary->opcode == VEC_COND_EXPR)
+    return false;
+
   if (TREE_CODE_CLASS (nary->opcode) == tcc_comparison
       || TREE_CODE_CLASS (nary->opcode) == tcc_unary
       || TREE_CODE_CLASS (nary->opcode) == tcc_binary)
     {
-      type = nary->type;
+      if (TREE_CODE_CLASS (nary->opcode) == tcc_comparison
+	  || nary->opcode == FIX_TRUNC_EXPR)
+	type = TREE_TYPE (nary->op[0]);
+      else
+	type = nary->type;
       fp_operation = FLOAT_TYPE_P (type);
       if (fp_operation)
 	{
@@ -7528,7 +7679,7 @@ eliminate_dom_walker::eliminate_stmt (basic_block b, gimple_stmt_iterator *gsi)
       if (lookup_lhs)
 	val = vn_reference_lookup (lookup_lhs, gimple_vuse (stmt),
 				   VN_WALKREWRITE, &vnresult, false,
-				   NULL, NULL_TREE, true);
+				   NULL, NULL_TREE, stmt);
       if (TREE_CODE (rhs) == SSA_NAME)
 	rhs = VN_INFO (rhs)->valnum;
       gassign *ass;
@@ -7549,14 +7700,13 @@ eliminate_dom_walker::eliminate_stmt (basic_block b, gimple_stmt_iterator *gsi)
 		  && tree_nop_conversion_p (TREE_TYPE (rhs), TREE_TYPE (val)))))
 	{
 	  /* We can only remove the later store if the former aliases
-	     at least all accesses the later one does or if the store
-	     was to readonly memory storing the same value.  */
+	     at least all accesses the later one does.  */
 	  ao_ref lhs_ref;
 	  ao_ref_init (&lhs_ref, lhs);
 	  alias_set_type set = ao_ref_alias_set (&lhs_ref);
 	  alias_set_type base_set = ao_ref_base_alias_set (&lhs_ref);
-	  if (! vnresult
-	      || ((vnresult->set == set
+	  if (vnresult
+	      && ((vnresult->set == set
 		   || alias_set_subset_of (set, vnresult->set))
 		  && (vnresult->base_set == base_set
 		      || alias_set_subset_of (base_set, vnresult->base_set))))
@@ -8144,21 +8294,12 @@ vn_lookup_simplify_result (gimple_match_op *res_op)
 {
   if (!res_op->code.is_tree_code ())
     return NULL_TREE;
-  tree *ops = res_op->ops;
-  unsigned int length = res_op->num_ops;
-  if (res_op->code == CONSTRUCTOR
-      /* ???  We're arriving here with SCCVNs view, decomposed CONSTRUCTOR
-         and GIMPLEs / match-and-simplifies, CONSTRUCTOR as GENERIC tree.  */
-      && TREE_CODE (res_op->ops[0]) == CONSTRUCTOR)
-    {
-      length = CONSTRUCTOR_NELTS (res_op->ops[0]);
-      ops = XALLOCAVEC (tree, length);
-      for (unsigned i = 0; i < length; ++i)
-	ops[i] = CONSTRUCTOR_ELT (res_op->ops[0], i)->value;
-    }
+  vn_nary_op_t vno1 = XALLOCAVAR (struct vn_nary_op_s,
+				  sizeof_vn_nary_op
+				    (vn_nary_length_from_match_op (res_op)));
+  init_vn_nary_op_from_match_op (vno1, res_op);
   vn_nary_op_t vnresult = NULL;
-  tree res = vn_nary_op_lookup_pieces (length, (tree_code) res_op->code,
-				       res_op->type, ops, &vnresult);
+  tree res = vn_nary_op_lookup_1 (vno1, &vnresult);
   /* If this is used from expression simplification make sure to
      return an available expression.  */
   if (res && TREE_CODE (res) == SSA_NAME && mprts_hook && rpo_avail)
@@ -8966,6 +9107,10 @@ do_rpo_vn_1 (function *fn, edge entry, bitmap exit_bbs,
   gcc_obstack_init (&vn_tables_insert_obstack);
   valid_info = XCNEW (struct vn_tables_s);
   allocate_vn_table (valid_info, region_size);
+  /* Without iteration nothing is unwound so there's no need to remember
+     inserted expressions for re-use.  */
+  if (iterate)
+    valid_info->inserted_exprs = new vn_nary_op_table_type (16);
   last_inserted_ref = NULL;
   last_inserted_phi = NULL;
   last_inserted_nary = NULL;
@@ -9140,8 +9285,17 @@ do_rpo_vn_1 (function *fn, edge entry, bitmap exit_bbs,
 		     iterate because of that we track whether a PHI
 		     was CSEd to with GF_PLF_1.  */
 		  bool phival_changed;
-		  if ((phival_changed = visit_phi (gsi.phi (),
-						   &inserted, false))
+		  tree res = PHI_RESULT (gsi.phi ());
+		  tree oldval = VN_INFO (res)->valnum;
+		  phival_changed = visit_phi (gsi.phi (), &inserted, false);
+		  /* Only detect the change, do not commit it.  Committing
+		     it would make PHIs earlier in the destination block see
+		     the new value of this PHI when we re-visit them, letting
+		     one PHI cycle advance a step ahead of equivalent ones
+		     which then are never discovered equivalent.  */
+		  if (phival_changed)
+		    VN_INFO (res)->valnum = oldval;
+		  if (phival_changed
 		      || (inserted && gimple_plf (gsi.phi (), GF_PLF_1)))
 		    {
 		      if (!phival_changed

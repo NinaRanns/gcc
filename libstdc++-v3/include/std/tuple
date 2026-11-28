@@ -54,6 +54,7 @@
 #define __glibcxx_want_ranges_zip
 #define __glibcxx_want_tuple_like
 #define __glibcxx_want_constrained_equality
+#define __glibcxx_want_structural_types
 #include <bits/version.h>
 
 namespace std _GLIBCXX_VISIBILITY(default)
@@ -239,7 +240,7 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
    * (which contains the @c Tail).
    */
   template<size_t _Idx, typename _Head, typename... _Tail>
-    struct _Tuple_impl<_Idx, _Head, _Tail...>
+    struct _GLIBCXX_STRUCTURAL _Tuple_impl<_Idx, _Head, _Tail...>
     : public _Tuple_impl<_Idx + 1, _Tail...>,
       private _Head_base<_Idx, _Head>
     {
@@ -504,7 +505,7 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 
   // Basis case of inheritance recursion.
   template<size_t _Idx, typename _Head>
-    struct _Tuple_impl<_Idx, _Head>
+    struct _GLIBCXX_STRUCTURAL _Tuple_impl<_Idx, _Head>
     : private _Head_base<_Idx, _Head>
     {
       template<size_t, typename...> friend struct _Tuple_impl;
@@ -1950,7 +1951,7 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
 #pragma GCC diagnostic ignored "-Winvalid-specialization"
   // Explicit specialization, zero-element tuple.
   template<>
-    class tuple<>
+    class _GLIBCXX_STRUCTURAL tuple<>
     {
     public:
       // We need the default since we're going to define no-op
@@ -2029,7 +2030,8 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
   /// Partial specialization, 2-element tuple.
   /// Includes construction and assignment from a pair.
   template<typename _T1, typename _T2>
-    class tuple<_T1, _T2> : public _Tuple_impl<0, _T1, _T2>
+    class _GLIBCXX_STRUCTURAL tuple<_T1, _T2>
+    : public _Tuple_impl<0, _T1, _T2>
     {
       typedef _Tuple_impl<0, _T1, _T2> _Inherited;
 
@@ -2462,22 +2464,23 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
     __enable_if_t<(__i >= sizeof...(_Types))>
     __get_helper(const tuple<_Types...>&) = delete;
 
+  // Declared in bits/stl_pair.h
   /// Return a reference to the ith element of a tuple.
   template<size_t __i, typename... _Elements>
     constexpr __tuple_element_t<__i, tuple<_Elements...>>&
-    get(tuple<_Elements...>& __t) noexcept
+    ::std::get(tuple<_Elements...>& __t) noexcept
     { return std::__get_helper<__i>(__t); }
 
   /// Return a const reference to the ith element of a const tuple.
   template<size_t __i, typename... _Elements>
     constexpr const __tuple_element_t<__i, tuple<_Elements...>>&
-    get(const tuple<_Elements...>& __t) noexcept
+    ::std::get(const tuple<_Elements...>& __t) noexcept
     { return std::__get_helper<__i>(__t); }
 
   /// Return an rvalue reference to the ith element of a tuple rvalue.
   template<size_t __i, typename... _Elements>
     constexpr __tuple_element_t<__i, tuple<_Elements...>>&&
-    get(tuple<_Elements...>&& __t) noexcept
+    ::std::get(tuple<_Elements...>&& __t) noexcept
     {
       typedef __tuple_element_t<__i, tuple<_Elements...>> __element_type;
       return std::forward<__element_type>(std::__get_helper<__i>(__t));
@@ -2486,18 +2489,11 @@ _GLIBCXX_BEGIN_NAMESPACE_VERSION
   /// Return a const rvalue reference to the ith element of a const tuple rvalue.
   template<size_t __i, typename... _Elements>
     constexpr const __tuple_element_t<__i, tuple<_Elements...>>&&
-    get(const tuple<_Elements...>&& __t) noexcept
+    ::std::get(const tuple<_Elements...>&& __t) noexcept
     {
       typedef __tuple_element_t<__i, tuple<_Elements...>> __element_type;
       return std::forward<const __element_type>(std::__get_helper<__i>(__t));
     }
-
-  /// @cond undocumented
-  // Deleted overload chosen for invalid indices.
-  template<size_t __i, typename... _Elements>
-    constexpr __enable_if_t<(__i >= sizeof...(_Elements))>
-    get(const tuple<_Elements...>&) = delete;
-  /// @endcond
 
 #ifdef __cpp_lib_tuples_by_type // C++ >= 14
   /// Return a reference to the unique element of type _Tp of a tuple.

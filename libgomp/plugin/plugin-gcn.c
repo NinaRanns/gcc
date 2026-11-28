@@ -57,11 +57,8 @@
 
 /* Create hash-table for declare target's indirect clause on the host;
    see build-target-indirect-htab.h for details.  */
-#define USE_HASHTAB_LOOKUP_FOR_INDIRECT
-#ifdef USE_HASHTAB_LOOKUP_FOR_INDIRECT
 static void* create_target_indirect_map (size_t *, size_t,
 					 uint64_t *, uint64_t *);
-#endif
 
 /* These probably won't be in elf.h for a while.  */
 #ifndef R_AMDGPU_NONE
@@ -1852,6 +1849,67 @@ max_isa_vgprs (int isa)
     }
 }
 
+/* Occupancy parameters of a device, from gcn-devices.def.  */
+
+struct isa_occupancy
+{
+  int simds_per_cu;
+  int max_waves_per_simd;
+  int vgpr_granularity;
+  int sgprs_per_simd;		/* Zero if not shared.  */
+  int sgpr_granularity;
+};
+
+static struct isa_occupancy
+isa_occupancy (int isa)
+{
+  switch (isa)
+    {
+#define GCN_DEVICE(name, NAME, ELF, ISA, XNACK, SRAM, WAVE64, CU, VGPRS, \
+		   GEN_VER, ARCH_FAM, GEN_NAME, SIMDS, WAVES, VGPR_GRAN, \
+		   SGPRS, SGPR_GRAN, ...) \
+    case ELF: \
+      return (struct isa_occupancy) {SIMDS, WAVES, VGPR_GRAN, SGPRS, \
+				     SGPR_GRAN};
+#include "../../gcc/config/gcn/gcn-devices.def"
+    default:
+      GOMP_PLUGIN_fatal ("unhandled ISA in isa_occupancy");
+    }
+}
+
+/* Return how many wavefronts of KERNEL fit on each CU of AGENT, given its
+   register usage.  The register counts from the kernel metadata already
+   include any AVGPRs and special SGPRs.  */
+
+static int
+kernel_waves_per_cu (struct agent_info *agent, struct kernel_info *kernel)
+{
+  int isa = agent->device_isa;
+  struct isa_occupancy occ = isa_occupancy (isa);
+  int waves = occ.max_waves_per_simd;
+
+  int vgprs = kernel->description->vpgr_count;
+  if (vgprs > 0)
+    {
+      vgprs = ((vgprs + occ.vgpr_granularity - 1) / occ.vgpr_granularity
+	       * occ.vgpr_granularity);
+      if (max_isa_vgprs (isa) / vgprs < waves)
+	waves = max_isa_vgprs (isa) / vgprs;
+    }
+
+  int sgprs = kernel->description->sgpr_count;
+  if (sgprs > 0 && occ.sgprs_per_simd > 0)
+    {
+      /* Each wave is allocated one more block than it needs.  */
+      sgprs = ((sgprs + occ.sgpr_granularity - 1) / occ.sgpr_granularity
+	       * occ.sgpr_granularity + occ.sgpr_granularity);
+      if (occ.sgprs_per_simd / sgprs < waves)
+	waves = occ.sgprs_per_simd / sgprs;
+    }
+
+  return waves * occ.simds_per_cu;
+}
+
 /* }}}  */
 /* {{{ Run  */
 struct gomp_offload_session
@@ -1927,7 +1985,7 @@ allocate_session_kernargs (struct gomp_offload_session *session,
       /* Cache miss.  */
       void *ka_addr;
       hsa_status_t status = hsa_fns.hsa_memory_allocate_fn
-	(agent->kernarg_region, sizeof (struct kernargs), &ka_addr);
+	(agent->kernarg_region, kernargs_size, &ka_addr);
       if (status != HSA_STATUS_SUCCESS)
 	hsa_fatal ("Could not allocate memory for GCN kernel arguments", status);
 
@@ -1991,9 +2049,9 @@ configure_ephemeral_memories (struct kernel_info *kernel,
 
   int actual_arena_size = (kernel->kind == KIND_OPENMP
 			   ? team_arena_size : 0);
-  int actual_arena_total_size = actual_arena_size * num_teams;
+  size_t actual_arena_total_size = (size_t) actual_arena_size * num_teams;
   size_t size = (actual_arena_total_size
-		 + num_teams * num_threads * stack_size);
+		 + (size_t) num_teams * num_threads * stack_size);
 
   for (item = *next_ptr; item; next_ptr = &item->next, item = item->next)
     {
@@ -2427,16 +2485,15 @@ run_kernel (struct gomp_offload_session *session,
 	     kernel->description->vpgr_count);
 
   /* Reduce the number of threads/workers if there are insufficient
-     VGPRs available to run the kernels together.  */
-  if (kla->ndim == 3 && kernel->description->vpgr_count > 0)
+     registers available to run the kernels together.  */
+  if (kla->ndim == 3)
     {
-      int max_vgprs = max_isa_vgprs (agent->device_isa);
-      int granulated_vgprs = (kernel->description->vpgr_count + 3) & ~3;
-      int max_threads = (max_vgprs / granulated_vgprs) * 4;
+      int max_threads = kernel_waves_per_cu (agent, kernel);
       if (kla->gdims[2] > max_threads)
 	{
-	  GCN_WARNING ("Too many VGPRs required to support %d threads/workers"
-		       " per team/gang - reducing to %d threads/workers.\n",
+	  GCN_WARNING ("Too many registers required to support %d"
+		       " threads/workers per team/gang - reducing to %d"
+		       " threads/workers.\n",
 		       kla->gdims[2], max_threads);
 	  kla->gdims[2] = max_threads;
 	}
@@ -4203,13 +4260,11 @@ GOMP_OFFLOAD_load_image (int ord, unsigned version, const void *target_data,
 
       hsa_executable_symbol_t symbol;
       bool host_init_htab = true;
-      #ifdef USE_HASHTAB_LOOKUP_FOR_INDIRECT
       status
 	= hsa_fns.hsa_executable_get_symbol_fn (agent->executable, NULL,
 						XSTRING (GOMP_INDIRECT_ADDR_HMAP),
 						agent->id, 0, &symbol);
       if (status != HSA_STATUS_SUCCESS)
-      #endif
 	{
 	  host_init_htab = false;
 	  status = hsa_fns.hsa_executable_get_symbol_fn (agent->executable, NULL,
@@ -4255,7 +4310,6 @@ GOMP_OFFLOAD_load_image (int ord, unsigned version, const void *target_data,
 	  GOMP_OFFLOAD_host2dev (agent->device_id, map_target_addr,
 				 (void*) ind_fn_map, sizeof (ind_fn_map));
 	}
-      #ifdef USE_HASHTAB_LOOKUP_FOR_INDIRECT
       else
 	{
 	  /* FIXME: Handle multi-kernel load and unload, cf. PR 114690.  */
@@ -4273,7 +4327,6 @@ GOMP_OFFLOAD_load_image (int ord, unsigned version, const void *target_data,
 	  GOMP_OFFLOAD_host2dev (agent->device_id, map_target_addr,
 				 host_map, host_map_size);
 	}
-      #endif
 
       GCN_DEBUG ("Allocated indirect map at %p\n", map_target_addr);
 
@@ -4963,12 +5016,14 @@ GOMP_OFFLOAD_memspace_validate (omp_memspace_handle_t memspace, unsigned access)
 {
   /* Disallow use of low-latency memory when it must be accessible by
      all threads.  */
-  return (memspace != omp_low_lat_mem_space
-	  || access != omp_atv_all);
+  if ((memspace == omp_low_lat_mem_space || memspace == omp_cgroup_mem_space)
+      && access == omp_atv_all)
+    return false;
 
   /* Otherwise, standard memspaces are accepted, even when we don't have
      anything special to do with them, and non-standard memspaces are assumed
-     to need explicit support.  */
+     to need explicit support.
+     Note that ompx_gnu_managed_mem_space is not supported on the device. */
   return (memspace <= GOMP_OMP_PREDEF_MEMSPACE_MAX);
 }
 
@@ -5952,8 +6007,6 @@ GOMP_OFFLOAD_openacc_destroy_thread_data (void *data)
   free (data);
 }
 
-#ifdef USE_HASHTAB_LOOKUP_FOR_INDIRECT
-  #include "build-target-indirect-htab.h"
-#endif
+#include "build-target-indirect-htab.h"
 
 /* }}} */

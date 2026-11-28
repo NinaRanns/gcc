@@ -2226,6 +2226,10 @@ may_be_nonaddressable_p (tree expr)
 	return true;
       return may_be_nonaddressable_p (TREE_OPERAND (expr, 0));
 
+    case REALPART_EXPR:
+    case IMAGPART_EXPR:
+      return may_be_nonaddressable_p (TREE_OPERAND (expr, 0));
+
     CASE_CONVERT:
       return true;
 
@@ -4952,7 +4956,7 @@ get_computation_cost (struct ivopts_data *data, struct iv_use *use,
 
   /* Turn a + i * (-c) into a - i * c.  */
   if (ratio < 0 && comp_inv && !integer_zerop (comp_inv))
-    aratio = -ratio;
+    aratio = -(unsigned HOST_WIDE_INT) ratio;
   else
     aratio = ratio;
 
@@ -7622,7 +7626,7 @@ rewrite_use_nonlinear_expr (struct ivopts_data *data,
       comp = force_gimple_operand (comp, &seq, true, NULL);
       gimple_seq_add_seq (&stmt_list, seq);
       if (POINTER_TYPE_P (TREE_TYPE (tgt)))
-	duplicate_ssa_name_ptr_info (comp, tgt);
+	duplicate_ssa_name_pt_solution (comp, tgt);
     }
 
   gsi_insert_seq_before (&bsi, stmt_list, GSI_SAME_STMT);

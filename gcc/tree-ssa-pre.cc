@@ -910,6 +910,23 @@ prefer (pre_expr a, pre_expr b)
 		      p = psize;
 		    }
 		}
+	      /* When restrict info differs we have to pick the non-restricted
+		 variant if available.  */
+	      if (vroa->clique != vrob->clique
+		  || vroa->base != vrob->base)
+		{
+		  pre_expr prestrict = NULL;
+		  if (vroa->clique == 0)
+		    prestrict = a;
+		  else if (vrob->clique == 0)
+		    prestrict = b;
+		  else
+		    /* There's no conservative variant to pick.  */
+		    return NULL;
+		  if (p && p != prestrict)
+		    return NULL;
+		  p = prestrict;
+		}
 	    }
 	}
       /* Note we cannot leave it undecided because when having
@@ -3169,7 +3186,7 @@ create_expression_by_pieces (basic_block block, pre_expr expr,
 	      if ((halign & (halign - 1)) == 0
 		  && (hmisalign & ~(halign - 1)) == 0
 		  && (unsigned int)halign != 0)
-		set_ptr_info_alignment (forcedname, halign, hmisalign);
+		set_ssa_name_alignment (forcedname, halign, hmisalign);
 	    }
 	  gimple_set_vuse (call, BB_LIVE_VOP_ON_EXIT (block));
 	  gimple_seq_add_stmt_without_update (&forced_stmts, call);

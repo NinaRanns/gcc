@@ -220,7 +220,6 @@ private:
   std::vector<NameResolutionContext::NamespacedDefinition>
   resolve_path_in_all_ns (const P &path)
   {
-    auto &segments = path.get_segments ();
     auto mode = import_resolution_mode (path);
 
     std::vector<NameResolutionContext::NamespacedDefinition> resolved;
@@ -234,11 +233,11 @@ private:
 	  resolved.emplace_back (new_def);
 	};
 
-    ctx.resolve_path (segments, mode, value_errors, Namespace::Values)
+    ctx.resolve_path (path, mode, value_errors, Namespace::Values)
       .map (resolved_fn);
-    ctx.resolve_path (segments, mode, type_errors, Namespace::Types)
+    ctx.resolve_path (path, mode, type_errors, Namespace::Types)
       .map (resolved_fn);
-    ctx.resolve_path (segments, mode, macro_errors, Namespace::Macros)
+    ctx.resolve_path (path, mode, macro_errors, Namespace::Macros)
       .map (resolved_fn);
 
     if (!value_errors.empty () && !type_errors.empty ()

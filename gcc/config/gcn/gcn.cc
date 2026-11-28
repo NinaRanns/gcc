@@ -93,20 +93,22 @@ static int acc_lds_size = 0x600;
 static int gang_private_hwm = 32;
 static hash_map<tree, int> lds_allocs;
 
-/* The number of registers usable by normal non-kernel functions.
-   The SGPR count includes any special extra registers such as VCC.  */
+/* The number of registers usable by kernel entry functions, derived from
+   -mmin-waves-per-cu.  Zero means no limit.  */
 
-#define MAX_NORMAL_SGPR_COUNT	62  // i.e. 64 with VCC
-#define MAX_NORMAL_VGPR_COUNT	24
-#define MAX_NORMAL_AVGPR_COUNT	24
+static int kernel_max_sgprs = 0;
+static int kernel_max_vgprs = 0;
+static int kernel_max_avgprs = 0;
 
 /* Import all the data from gcn-devices.def.
    The PROCESSOR_GFXnnn should be indices for this table.  */
 const struct gcn_device_def gcn_devices[] = {
 #define GCN_DEVICE(name, NAME, ELF, ISA, XNACK, SRAMECC, WAVE64, CU, VGPRS, \
-		   GEN_VER, ARCH_FAM, ...) \
+		   GEN_VER, ARCH_FAM, GEN_NAME, SIMDS, WAVES, VGPR_GRAN, \
+		   SGPRS, SGPR_GRAN, NORMAL_SGPRS, NORMAL_VGPRS, NORMAL_AVGPRS) \
     {PROCESSOR_ ## NAME, #name, #NAME, ISA, XNACK, SRAMECC, WAVE64, CU, VGPRS, \
-     GEN_VER, #ARCH_FAM},
+     GEN_VER, #ARCH_FAM, SIMDS, WAVES, VGPR_GRAN, SGPRS, SGPR_GRAN, \
+     NORMAL_SGPRS, NORMAL_VGPRS, NORMAL_AVGPRS},
 #include "gcn-devices.def"
 };
 
@@ -134,6 +136,77 @@ gcn_init_machine_status (void)
     f->use_flat_addressing = true;
 
   return f;
+}
+
+/* Return the number of special SGPRs that a kernel's SGPR allocation must
+   hold in addition to those it uses directly: VCC, which is always reserved,
+   plus, where SGPRs are shared, the XNACK mask, if enabled, and architected
+   flat scratch.  */
+
+static int
+gcn_kernel_extra_sgprs ()
+{
+  int extra = VCC_HI_REG - VCC_LO_REG + 1;
+  /* Devices with a fixed SGPR allocation count only VCC.  */
+  if (!TARGET_SHARED_SGPRS)
+    return extra;
+  /* Flat scratch is allocated above the XNACK mask, so with architected
+     flat scratch both are always allocated.  */
+  if (TARGET_ARCHITECTED_FLAT_SCRATCH)
+    extra += FLAT_SCRATCH_HI_REG - FLAT_SCRATCH_LO_REG + 1;
+  if (TARGET_XNACK || TARGET_ARCHITECTED_FLAT_SCRATCH)
+    extra += XNACK_MASK_HI_REG - XNACK_MASK_LO_REG + 1;
+  return extra;
+}
+
+/* Translate -mmin-waves-per-cu into the number of each kind of register that
+   kernel entry functions may use.  The default, 4, needs no limit on any
+   device.
+
+   The budgets cannot go below what normal functions are allowed, because
+   kernels must be able to call them.  LDS usage is not considered: it is
+   allocated per work-group, and the number of waves per work-group is not
+   known at compile time.  */
+
+static void
+gcn_set_kernel_register_limits ()
+{
+  const gcn_device_def &dev = gcn_devices[gcn_arch];
+
+  int waves_per_simd = CEIL (gcn_min_waves_per_cu, dev.simds_per_cu);
+  if (waves_per_simd > dev.max_waves_per_simd)
+    {
+      warning (0, "%<-mmin-waves-per-cu=%d%> exceeds the maximum of %d for "
+	       "%<-march=%s%>", gcn_min_waves_per_cu,
+	       dev.max_waves_per_simd * dev.simds_per_cu, dev.name);
+      waves_per_simd = dev.max_waves_per_simd;
+    }
+
+  /* Each wave is allocated one more block of SGPRs than it needs, and the
+     allocation also holds the special SGPRs.  */
+  if (TARGET_SHARED_SGPRS)
+    {
+      int sgprs = dev.sgprs_per_simd / waves_per_simd;
+      sgprs -= sgprs % dev.sgpr_granularity;
+      sgprs -= dev.sgpr_granularity;
+      sgprs -= gcn_kernel_extra_sgprs ();
+      if (sgprs <= LAST_SGPR_REG - FIRST_SGPR_REG)
+	kernel_max_sgprs = MAX (sgprs, dev.max_normal_sgprs);
+    }
+
+  int vgprs = dev.max_isa_vgprs / waves_per_simd;
+  vgprs -= vgprs % dev.vgpr_granularity;
+  if (TARGET_AVGPR_COMBINED)
+    {
+      /* The VGPRs and AVGPRs share one register file.  Give the AVGPRs only
+	 what callees may use, so that spills go to memory instead.  */
+      kernel_max_avgprs = dev.max_normal_avgprs;
+      vgprs -= dev.max_normal_avgprs;
+    }
+  else if (TARGET_AVGPRS)
+    /* The AVGPRs are a separate register file of the same size.  */
+    kernel_max_avgprs = MAX (vgprs, dev.max_normal_avgprs);
+  kernel_max_vgprs = MAX (vgprs, dev.max_normal_vgprs);
 }
 
 /* Implement TARGET_OPTION_OVERRIDE.
@@ -192,6 +265,9 @@ gcn_option_override (void)
 
   if (flag_sram_ecc == HSACO_ATTR_DEFAULT)
     flag_sram_ecc = gcn_devices[gcn_arch].sramecc_default;
+
+  if (gcn_min_waves_per_cu > 4)
+    gcn_set_kernel_register_limits ();
 
   /* TODO: This seems to produce tighter loops, but the testsuites expects it
      to be set to '2', so I'll leave it default for now.
@@ -2584,7 +2660,7 @@ gcn_conditional_register_usage (void)
 {
   /* Some architectures have a register allocation granularity that does not
      permit use of the full register count.  */
-  for (int i = 256 - (256 % TARGET_VGPR_GRANULARITY);
+  for (int i = 256 - (256 % gcn_devices[gcn_arch].vgpr_granularity);
        i < 256;
        i++)
     fixed_regs[VGPR_REGNO (i)] = call_used_regs[VGPR_REGNO (i)] = 1;
@@ -2597,19 +2673,32 @@ gcn_conditional_register_usage (void)
     {
       /* Restrict the set of SGPRs, VGPRs and AVGPRs used by non-kernel
 	 functions.  */
-      for (int i = SGPR_REGNO (MAX_NORMAL_SGPR_COUNT);
+      for (int i = SGPR_REGNO (gcn_devices[gcn_arch].max_normal_sgprs);
 	   i <= LAST_SGPR_REG; i++)
 	fixed_regs[i] = 1, call_used_regs[i] = 1;
 
-      for (int i = VGPR_REGNO (MAX_NORMAL_VGPR_COUNT);
+      for (int i = VGPR_REGNO (gcn_devices[gcn_arch].max_normal_vgprs);
 	   i <= LAST_VGPR_REG; i++)
 	fixed_regs[i] = 1, call_used_regs[i] = 1;
 
-      for (int i = AVGPR_REGNO (MAX_NORMAL_AVGPR_COUNT);
+      for (int i = AVGPR_REGNO (gcn_devices[gcn_arch].max_normal_avgprs);
 	   i <= LAST_AVGPR_REG; i++)
 	fixed_regs[i] = 1, call_used_regs[i] = 1;
       return;
     }
+
+  /* Restrict kernel entry functions to the budget for -mmin-waves-per-cu.  */
+  if (kernel_max_sgprs)
+    for (int i = SGPR_REGNO (kernel_max_sgprs); i <= LAST_SGPR_REG; i++)
+      fixed_regs[i] = 1, call_used_regs[i] = 1;
+
+  if (kernel_max_vgprs)
+    for (int i = VGPR_REGNO (kernel_max_vgprs); i <= LAST_VGPR_REG; i++)
+      fixed_regs[i] = 1, call_used_regs[i] = 1;
+
+  if (kernel_max_avgprs)
+    for (int i = AVGPR_REGNO (kernel_max_avgprs); i <= LAST_AVGPR_REG; i++)
+      fixed_regs[i] = 1, call_used_regs[i] = 1;
 
   if (!cfun->machine)
     return;
@@ -3240,7 +3329,7 @@ move_callee_saved_registers (rtx sp, machine_function *offsets,
 	saved_scalars++;
       }
 
-  rtx move_scalars = end_sequence ();
+  rtx_insn *move_scalars = end_sequence ();
   start_sequence ();
 
   /* Ensure that all vector lanes are moved.  */
@@ -3290,9 +3379,10 @@ move_callee_saved_registers (rtx sp, machine_function *offsets,
 
 	if (prologue)
 	  {
-	    rtx insn = emit_insn (gen_movv64si_exec (vspmem, reg,
-						     gcn_gen_undef (V64SImode),
-						     exec));
+	    rtx_insn *insn
+	      = emit_insn (gen_movv64si_exec (vspmem, reg,
+					      gcn_gen_undef (V64SImode),
+					      exec));
 
 	    /* Add CFI metadata.  */
 	    rtx note;
@@ -3377,7 +3467,7 @@ move_callee_saved_registers (rtx sp, machine_function *offsets,
 	offset += size;
       }
 
-  rtx move_vectors = end_sequence ();
+  rtx_insn *move_vectors = end_sequence ();
 
   if (prologue)
     {
@@ -3466,8 +3556,9 @@ gcn_expand_prologue ()
 	     the note.  */
 	  rtx scc = gen_rtx_REG (BImode, SCC_REG);
 	  rtx adjustment = gen_int_mode (sp_adjust, SImode);
-	  rtx insn = emit_insn (gen_addsi3_scalar_carry (sp_lo, sp_lo,
-							 adjustment, scc));
+	  rtx_insn *insn = emit_insn (gen_addsi3_scalar_carry (sp_lo, sp_lo,
+							       adjustment,
+							       scc));
 	  if (!offsets->need_frame_pointer)
 	    {
 	      RTX_FRAME_RELATED_P (insn) = 1;
@@ -3487,8 +3578,9 @@ gcn_expand_prologue ()
 	  rtx scc = gen_rtx_REG (BImode, SCC_REG);
 	  int fp_adjust = -(offsets->local_vars + offsets->outgoing_args_size);
 	  rtx adjustment = gen_int_mode (fp_adjust, SImode);
-	  rtx insn = emit_insn (gen_addsi3_scalar_carry(fp_lo, sp_lo,
-							adjustment, scc));
+	  rtx_insn *insn = emit_insn (gen_addsi3_scalar_carry (fp_lo, sp_lo,
+							       adjustment,
+							       scc));
 	  emit_insn (gen_addcsi3_scalar (fp_hi, sp_hi,
 					 (fp_adjust < 0 ? GEN_INT (-1)
 					  : const0_rtx),
@@ -3556,6 +3648,11 @@ gcn_expand_prologue ()
       set_mem_addr_space (stack_size_mem, ADDR_SPACE_SCALAR_FLAT);
       emit_move_insn (wave_offset, stack_size_mem);
 
+      /* The total stack size may exceed 4 GiB, so the wave offset needs
+	 64 bits.  NUM_WAVES is dead now, so reuse it for the high part.  */
+      rtx wave_offset_hi = num_waves;
+      emit_insn (gen_umulsi3_highpart_reg (wave_offset_hi, wave_offset,
+					   thread_id));
       emit_insn (gen_mulsi3 (wave_offset, wave_offset, thread_id));
 
       /* The FLAT_SCRATCH_INIT is not usually needed, but can be enabled
@@ -3604,7 +3701,7 @@ gcn_expand_prologue ()
       emit_move_insn (fp, stack_addr_mem);
       rtx scc = gen_rtx_REG (BImode, SCC_REG);
       emit_insn (gen_addsi3_scalar_carry (fp_lo, fp_lo, wave_offset, scc));
-      emit_insn (gen_addcsi3_scalar_zero (fp_hi, fp_hi, scc));
+      emit_insn (gen_addcsi3_scalar (fp_hi, fp_hi, wave_offset_hi, scc, scc));
 
       /* Adding RTX_FRAME_RELATED_P effectively disables splitting, so we use
 	 split add explicitly, and specify the DImode add in the note.
@@ -3613,7 +3710,7 @@ gcn_expand_prologue ()
          make a notional adjustment to the DWARF frame offset here.  */
       rtx dbg_adjustment = gen_int_mode (sp_adjust + offsets->callee_saves,
 					 DImode);
-      rtx insn;
+      rtx_insn *insn;
       if (sp_adjust > 0)
 	{
 	  rtx scc = gen_rtx_REG (BImode, SCC_REG);
@@ -4977,7 +5074,7 @@ gcn_expand_builtin_1 (tree exp, rtx target, rtx /*subtarget */ ,
 					  SImode, EXPAND_NORMAL));
 	rtx wavefront = gcn_oacc_dim_pos (1);
 	rtx cond = gen_rtx_NE (VOIDmode, wavefront, const0_rtx);
-	rtx not_zero = gen_label_rtx ();
+	rtx_code_label *not_zero = gen_label_rtx ();
 	emit_insn (gen_cbranchsi4 (cond, wavefront, const0_rtx, not_zero));
 	emit_move_insn (blk, const0_rtx);
 	emit_label (not_zero);
@@ -5027,18 +5124,14 @@ gcn_expand_builtin_1 (tree exp, rtx target, rtx /*subtarget */ ,
 	    rtx stack_size = gen_reg_rtx (SImode);
 	    emit_move_insn (stack_size, stack_size_mem);
 
-	    rtx wave_offset = gen_reg_rtx (SImode);
-	    emit_insn (gen_mulsi3 (wave_offset, stack_size, thread_id));
-
-	    rtx stack_limit_offset = gen_reg_rtx (SImode);
-	    emit_insn (gen_addsi3 (stack_limit_offset, wave_offset,
-				   stack_size));
+	    /* The stack limit is at the end of this wave's stack, at
+	       (thread_id + 1) * stack_size, which may exceed 4 GiB.  */
+	    rtx next_thread_id = gen_reg_rtx (SImode);
+	    emit_insn (gen_addsi3 (next_thread_id, thread_id, const1_rtx));
 
 	    rtx stack_limit_offset_di = gen_reg_rtx (DImode);
-	    emit_move_insn (gen_rtx_SUBREG (SImode, stack_limit_offset_di, 4),
-			    const0_rtx);
-	    emit_move_insn (gen_rtx_SUBREG (SImode, stack_limit_offset_di, 0),
-			    stack_limit_offset);
+	    emit_insn (gen_umulsidi3 (stack_limit_offset_di, stack_size,
+				      next_thread_id));
 
 	    rtx stack_addr_mem = gen_rtx_MEM (DImode,
 					      gen_rtx_PLUS (DImode,
@@ -5091,7 +5184,7 @@ gcn_expand_builtin_1 (tree exp, rtx target, rtx /*subtarget */ ,
 	emit_move_insn (result, const0_rtx);
 	if (cfun->machine->args.reg[QUEUE_PTR_ARG] >= 0)
 	  {
-	    rtx not_first = gen_label_rtx ();
+	    rtx_code_label *not_first = gen_label_rtx ();
 	    rtx reg = gen_rtx_REG (DImode,
 			cfun->machine->args.reg[QUEUE_PTR_ARG]);
 	    reg = gcn_operand_part (DImode, reg, 1);
@@ -5573,16 +5666,12 @@ gcn_preferred_vector_alignment (const_tree type)
 static bool
 gcn_vectorize_support_vector_misalignment (machine_mode ARG_UNUSED (mode),
 					   int ARG_UNUSED (misalignment),
-					   bool is_packed,
+					   bool ARG_UNUSED (is_packed),
 					   bool ARG_UNUSED (is_gather_scatter))
 {
   /* All Flat and Global load instructions support arbitrary alignment, so
      the types and such are irrelevant (Buffer instructions are not used).  */
-
-  /* Disallow packed accesses because expand attempts to take scalar subregs of
-     vector registers, which is nonsense.
-     Testcase: gfortran.dg/recursive_alloc_comp_4.f08   */
-  return !is_packed;
+  return true;
 }
 
 /* Implement TARGET_VECTORIZE_VECTOR_ALIGNMENT_REACHABLE.
@@ -6152,43 +6241,22 @@ gcn_restore_exec (rtx_insn *insn, rtx_insn *last_exec_def, int64_t curr_exec,
   return exec_value;
 }
 
-/* Implement TARGET_MACHINE_DEPENDENT_REORG.
-
-   Ensure that pipeline dependencies and lane masking are set correctly.  */
+/* This pass ensures that the EXEC register is set correctly, according
+   to the "exec" attribute.  However, care must be taken so that the
+   value that reaches explicit uses of the EXEC register remains the
+   same as before.  */
 
 static void
-gcn_md_reorg (void)
+gcn_md_reorg_simd_execreg ()
 {
   basic_block bb;
   rtx exec_reg = gen_rtx_REG (DImode, EXEC_REG);
+
   regset_head live;
-
   INIT_REG_SET (&live);
-
-  compute_bb_for_insn ();
-
-  if (!optimize)
-    {
-      split_all_insns ();
-      if (dump_file && (dump_flags & TDF_DETAILS))
-	{
-	  fprintf (dump_file, "After split:\n");
-	  print_rtl_with_bb (dump_file, get_insns (), dump_flags);
-	}
-
-      /* Update data-flow information for split instructions.  */
-      df_insn_rescan_all ();
-    }
-
   df_live_add_problem ();
   df_live_set_all_dirty ();
   df_analyze ();
-
-  /* This pass ensures that the EXEC register is set correctly, according
-     to the "exec" attribute.  However, care must be taken so that the
-     value that reaches explicit uses of the EXEC register remains the
-     same as before.
-   */
 
   FOR_EACH_BB_FN (bb, cfun)
     {
@@ -6379,14 +6447,18 @@ gcn_md_reorg (void)
     }
 
   CLEAR_REG_SET (&live);
+}
 
-  /* "Manually Inserted Wait States (NOPs)."
+/* "Manually Inserted Wait States (NOPs)."
 
-     GCN hardware detects most kinds of register dependencies, but there
-     are some exceptions documented in the ISA manual.  This pass
-     detects the missed cases, and inserts the documented number of NOPs
-     required for correct execution.  */
+   GCN hardware detects most kinds of register dependencies, but there
+   are some exceptions documented in the ISA manual.  This pass
+   detects the missed cases, and inserts the documented number of NOPs
+   required for correct execution.  */
 
+static void
+gcn_md_reorg_manually_inserted_wait_states ()
+{
   /* RDNA4 (not yet implemented) differs from RNDA 2/3/3.5 and requires some
      s_nop, see 5.7 and esp. 5.7.2. in its ISA manual.
      The assert here is a reminder to add those.  */
@@ -6711,6 +6783,32 @@ gcn_md_reorg (void)
     }
 }
 
+/* Implement TARGET_MACHINE_DEPENDENT_REORG.
+
+   Ensure that pipeline dependencies and lane masking are set correctly.  */
+
+static void
+gcn_md_reorg (void)
+{
+  compute_bb_for_insn ();
+
+  if (!optimize)
+    {
+      split_all_insns ();
+      if (dump_file && (dump_flags & TDF_DETAILS))
+	{
+	  fprintf (dump_file, "After split:\n");
+	  print_rtl_with_bb (dump_file, get_insns (), dump_flags);
+	}
+
+      /* Update data-flow information for split instructions.  */
+      df_insn_rescan_all ();
+    }
+
+  gcn_md_reorg_simd_execreg ();
+  gcn_md_reorg_manually_inserted_wait_states ();
+}
+
 /* }}}  */
 /* {{{ OpenACC / OpenMP.  */
 
@@ -6974,16 +7072,17 @@ gcn_hsa_declare_function_name (FILE *file, const char *name,
   if (!leaf_function_p ())
     {
       /* We can't know how many registers function calls might use.  */
-      if (vgpr < MAX_NORMAL_VGPR_COUNT)
-	vgpr = MAX_NORMAL_VGPR_COUNT;
-      if (sgpr < MAX_NORMAL_SGPR_COUNT)
-	sgpr = MAX_NORMAL_SGPR_COUNT;
-      if (avgpr < MAX_NORMAL_AVGPR_COUNT)
-	avgpr = MAX_NORMAL_AVGPR_COUNT;
+      const gcn_device_def &dev = gcn_devices[gcn_arch];
+      if (vgpr < dev.max_normal_vgprs)
+	vgpr = dev.max_normal_vgprs;
+      if (sgpr < dev.max_normal_sgprs)
+	sgpr = dev.max_normal_sgprs;
+      if (avgpr < dev.max_normal_avgprs)
+	avgpr = dev.max_normal_avgprs;
     }
 
   /* Round up to the allocation block size.  */
-  int vgpr_block_size = TARGET_VGPR_GRANULARITY;
+  int vgpr_block_size = gcn_devices[gcn_arch].vgpr_granularity;
   if (vgpr % vgpr_block_size)
     vgpr += vgpr_block_size - (vgpr % vgpr_block_size);
   if (avgpr % vgpr_block_size)
@@ -7100,7 +7199,8 @@ gcn_hsa_declare_function_name (FILE *file, const char *name,
 	   cfun->machine->kernarg_segment_byte_size,
 	   cfun->machine->kernarg_segment_alignment,
 	   LDS_SIZE,
-	   sgpr, next_free_vgpr,
+	   /* The metadata count includes the special SGPRs.  */
+	   sgpr + gcn_kernel_extra_sgprs (), next_free_vgpr,
 	   (TARGET_WAVE64_COMPAT
 	    ? " ; wavefrontsize64 counts double on SIMD32"
 	    : ""));

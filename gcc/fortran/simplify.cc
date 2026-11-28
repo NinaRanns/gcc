@@ -5032,6 +5032,18 @@ gfc_simplify_len (gfc_expr *e, gfc_expr *kind)
   if (k == -1)
     return &gfc_bad_expr;
 
+  /* Catch parameterized strings of nested PDTs and let the expansion occur
+     downstream in trans-array.cc(structure_alloc_comps).  */
+  if (e->expr_type == EXPR_VARIABLE && IS_PDT (e->symtree->n.sym)
+      && !e->param_list && e->ref)
+    {
+      gfc_ref *r = e->ref;
+      for (; r; r = r->next)
+	if (r->type == REF_COMPONENT
+	    && (IS_PDT (r->u.c.component) || IS_CLASS_PDT (r->u.c.component)))
+	  return NULL;
+    }
+
   if (e->expr_type == EXPR_CONSTANT
       || substring_has_constant_len (e))
     {
@@ -5074,12 +5086,33 @@ gfc_simplify_len (gfc_expr *e, gfc_expr *kind)
 	    }
 	  else
 	    {
+	      /* Replace the string component and what follows it by the
+		 LEN parameter, keeping the array reference of the base,
+		 which resolution makes scalar.  */
 	      gfc_expr *len_expr = gfc_copy_expr (e);
-	      gfc_free_ref_list (len_expr->ref);
-	      len_expr->ref = NULL;
+	      gfc_ref **ref = &len_expr->ref;
+	      while (*ref && (*ref)->type == REF_ARRAY)
+		ref = &(*ref)->next;
+	      gfc_free_ref_list (*ref);
+	      *ref = NULL;
 	      gfc_find_component (len_expr->symtree->n.sym->ts.u.derived,
-				  name, false, true, &len_expr->ref);
-	      len_expr->ts = len_expr->ref->u.c.component->ts;
+				  name, false, true, ref);
+	      len_expr->ts = (*ref)->u.c.component->ts;
+	      gfc_free_shape (&len_expr->shape, len_expr->rank);
+	      if (!gfc_resolve_ref (len_expr))
+		{
+		  gfc_free_expr (len_expr);
+		  return NULL;
+		}
+	      gfc_expression_rank (len_expr);
+	      if (len_expr->ts.kind != k)
+		{
+		  gfc_typespec ts;
+		  gfc_clear_ts (&ts);
+		  ts.type = BT_INTEGER;
+		  ts.kind = k;
+		  gfc_convert_type_warn (len_expr, &ts, 2, 0);
+		}
 	      return len_expr;
 	    }
 	}
@@ -7400,7 +7433,9 @@ gfc_simplify_is_contiguous (gfc_expr *array)
   if (gfc_is_simply_contiguous (array, false, true))
     return gfc_get_logical_expr (gfc_default_logical_kind, &array->where, 1);
 
-  if (gfc_is_not_contiguous (array))
+  /* F2023 8.5.7 does not make a section with a vector subscript
+     contiguous, so say it is not.  */
+  if (gfc_is_not_contiguous (array) || gfc_has_vector_subscript (array))
     return gfc_get_logical_expr (gfc_default_logical_kind, &array->where, 0);
 
   return NULL;
